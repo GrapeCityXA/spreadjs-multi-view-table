@@ -28,18 +28,15 @@
 
 - 安装 Node.js 22 或更高版本，推荐使用 24 LTS。
 - 使用近期版本的 Edge 或 Chrome 浏览器。
-- SpreadJS 使用 **19.2.3**，通过 CDN 加载。
 - 浏览器需要能够访问 `cdn.grapecity.com.cn`（SpreadJS）和 `gcdn-cdn.grapecity.com.cn`（Inter 字体），运行时资源从这两个 CDN 加载。
 - Inter 字体的 CDN 有防盗链限制：在 `localhost` 等非 `*.grapecity.com.cn` 来源下测试时可能回退到系统字体，部署到正式域名后恢复。
-
-本项目在 `public/app.js` 中保留既有部署授权，并在创建工作簿之前设置 `GC.Spread.Sheets.LicenseKey`。授权仅适用于许可范围内的部署域名；部署到其他域名时，请使用匹配的授权。未匹配授权的本地环境可能显示评估水印。
 
 ### 首次启动
 
 在项目文件夹打开终端，依次运行：
 
 ```powershell
-cd spreadjs-multi-view-table
+cd "C:\Users\admin\Documents\ChatGPT\SpreadJS Demo\feishu-datarange-demo"
 npm ci
 npm start
 ```
@@ -232,13 +229,4 @@ npm run preview
 | 数值进度到了 100，但任务没有完成 | 数值进度与任务状态独立，需要将任务状态改为“已完成”。                              |
 | 刷新后数据不同或又出现示例      | 检查是否更换浏览器、访问主机、协议或端口，或清除了网站数据。                           |
 | 左下角显示“本次更改未保存”     | 检查浏览器是否禁止站点存储，或存储空间是否已满。                                 |
-| 页面出现评估水印           | 检查当前访问域名是否符合部署授权范围；其他域名需配置匹配的商业许可证。                      |
-
-## 6. 源码入口
-
-- `public/index.html`：页面结构、桌面与移动端操作入口。
-- `public/styles.css`：响应式布局、抽屉和弹窗样式。
-- `public/app.js`：DataRange、五种视图、日期编辑器及容器尺寸变化后的刷新；日期列通过 `formatter: '@'` 保持 ISO 字符串，避免自动转换为 OADate。
-- `public/model.js`：示例数据、字段校验、视图投影及撤销记录。
-
-项目仓库：[GrapeCityXA/spreadjs-multi-view-table](https://github.com/GrapeCityXA/spreadjs-multi-view-table)。
+| 页面出现评估水印           | 当前使用 SpreadJS 评估版本；正式使用需配置匹配的商业许可证。                      |
