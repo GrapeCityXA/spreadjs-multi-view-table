@@ -2,21 +2,44 @@
 
 通过表格、看板、日历、甘特和画册管理任务，完成记录录入、人员分配、进度跟踪和日期安排。
 
+## 移动端使用
+
+窗口宽度不超过 1000px 时切换为紧凑布局：左上角的表格图标打开数据表列表；视图标签可以横向滑动；“添加记录”和搜索保持可见，字段配置、筛选、分组、排序、视图设置及撤销／重做位于“更多操作”面板中。
+
+表格在窄屏下只冻结序号列，并限制任务标题的显示宽度，可横向滑动查看其余字段；看板根据可用宽度显示完整的 1、2 或更多列，其余分组横向滑动查看。日历和甘特保留横向浏览，画册按可用宽度排列。记录详情和字段配置使用全屏抽屉，复杂筛选在面板内滚动。日期字段选择或输入有效日期后，按 Enter、Tab 或点击其他单元格保存，Escape 取消本次编辑。
+
+以下为 390 × 844 浏览器视口中的实际运行效果：
+
+| 表格视图 | 更多操作 |
+| --- | --- |
+| ![移动端表格](docs/images/mobile-grid.jpg) | ![移动端更多操作](docs/images/mobile-tools.jpg) |
+
+看板自适应效果：窄屏显示完整一列，横屏在可用区域中均分为两列，调整窗口大小后自动重新计算。
+
+| 单列看板（390 × 844） | 双列看板（700 × 480） |
+| --- | --- |
+| ![单列看板](docs/images/mobile-board-single.jpg) | ![双列看板](docs/images/mobile-board-double.jpg) |
+
+已检查 320 × 667、390 × 844、768 × 1024、844 × 390、1024 × 768 和 1440 × 900 的浏览器布局，以及日期编辑、撤销／重做和刷新恢复。浏览器视口模拟不等同于真机测试，系统日期面板、软键盘和触摸拖拽需在目标设备验证；手机上也可通过记录详情表单修改人员、状态及日期。
+
 ## 1. 如何启动
 
 ### 环境准备
 
 - 安装 Node.js 22 或更高版本，推荐使用 24 LTS。
 - 使用近期版本的 Edge 或 Chrome 浏览器。
+- SpreadJS 使用 **19.2.3**，通过 CDN 加载。
 - 浏览器需要能够访问 `cdn.grapecity.com.cn`（SpreadJS）和 `gcdn-cdn.grapecity.com.cn`（Inter 字体），运行时资源从这两个 CDN 加载。
 - Inter 字体的 CDN 有防盗链限制：在 `localhost` 等非 `*.grapecity.com.cn` 来源下测试时可能回退到系统字体，部署到正式域名后恢复。
+
+未配置许可证时可在本地评估。正式部署请在 `public/index.html` 中加载 SpreadJS 脚本之后、`app.js` 之前，通过部署环境注入 `GC.Spread.Sheets.LicenseKey`；不要将许可证写入 Git 源码。
 
 ### 首次启动
 
 在项目文件夹打开终端，依次运行：
 
 ```powershell
-cd "C:\Users\admin\Documents\ChatGPT\SpreadJS Demo\feishu-datarange-demo"
+cd spreadjs-multi-view-table
 npm ci
 npm start
 ```
@@ -210,3 +233,12 @@ npm run preview
 | 刷新后数据不同或又出现示例      | 检查是否更换浏览器、访问主机、协议或端口，或清除了网站数据。                           |
 | 左下角显示“本次更改未保存”     | 检查浏览器是否禁止站点存储，或存储空间是否已满。                                 |
 | 页面出现评估水印           | 当前使用 SpreadJS 评估版本；正式使用需配置匹配的商业许可证。                      |
+
+## 6. 源码入口
+
+- `public/index.html`：页面结构、桌面与移动端操作入口。
+- `public/styles.css`：响应式布局、抽屉和弹窗样式。
+- `public/app.js`：DataRange、五种视图、日期编辑器及容器尺寸变化后的刷新；日期列通过 `formatter: '@'` 保持 ISO 字符串，避免自动转换为 OADate。
+- `public/model.js`：示例数据、字段校验、视图投影及撤销记录。
+
+项目仓库：[GrapeCityXA/spreadjs-multi-view-table](https://github.com/GrapeCityXA/spreadjs-multi-view-table)。
