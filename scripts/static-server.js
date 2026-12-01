@@ -20,7 +20,7 @@ function within(root, target) {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-export function createStaticServer({ root, assets = new Map() }) {
+export function createStaticServer({ root, assets = new Map(), runtimeConfig = {} }) {
   return http.createServer(async (req, res) => {
     if (!['GET', 'HEAD'].includes(req.method)) {
       res.writeHead(405, { Allow: 'GET, HEAD' }).end('Method not allowed');
@@ -33,6 +33,10 @@ export function createStaticServer({ root, assets = new Map() }) {
     } catch {
       res.writeHead(400).end('Bad request');
       return;
+    }
+    if (pathname === '/runtime-config') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(runtimeConfig)); return;
     }
     const asset = assets.get(pathname);
     const target = asset || path.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));

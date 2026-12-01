@@ -3,14 +3,28 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "基于 SpreadJS DataRange 的本地多视图任务管理应用。",
+  "description": "基于 SpreadJS DataRange 和 DataManager 的协同多视图任务管理应用。",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js",
+    "start": "npm run build && node server.js",
+    "dev": "npm run build && node --watch server.js",
     "build": "node scripts/build.js",
     "preview": "node server.js --preview"
-  }
+  },
+  "dependencies": {
+    "@grapecity-software/spread-sheets": "19.2.3",
+    "@grapecity-software/spread-sheets-tablesheet": "19.2.3",
+    "@grapecity-software/spread-sheets-collaboration-addon": "19.2.3",
+    "@grapecity-software/spread-sheets-collaboration-client": "19.2.3",
+    "@grapecity-software/spread-sheets-collaboration": "19.2.3",
+    "@grapecity-software/js-collaboration": "19.2.3",
+    "@grapecity-software/js-collaboration-client": "19.2.3",
+    "@grapecity-software/js-collaboration-ot": "19.2.3",
+    "@grapecity-software/js-collaboration-ot-client": "19.2.3",
+    "@grapecity-software/js-collaboration-ot-sqlite": "19.2.3",
+    "sqlite3": "6.0.1"
+  },
+  "devDependencies": { "esbuild": "0.28.2" }
 }

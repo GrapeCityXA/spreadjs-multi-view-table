@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { build } from 'esbuild';
 import { projectRoot, publicRoot, distRoot } from './paths.js';
 
 // Only the project's fixed dist directory may be removed.
@@ -8,6 +9,8 @@ if (path.dirname(distRoot) !== path.resolve(projectRoot) || path.basename(distRo
 }
 await fs.rm(distRoot, { recursive: true, force: true });
 await fs.cp(publicRoot, distRoot, { recursive: true });
+await fs.copyFile(path.join(projectRoot, 'node_modules/@grapecity-software/spread-sheets/styles/gc.spread.sheets.excel2013white.css'), path.join(distRoot, 'spread.css'));
+await build({ entryPoints: [path.join(publicRoot, 'app.js')], bundle: true, format: 'esm', target: 'es2022',
+  outfile: path.join(distRoot, 'app.js'), minify: true, sourcemap: false, logLevel: 'info' });
 console.log('构建完成：dist/（包含页面与应用代码）');
-console.log('SpreadJS 和 Inter 字体均通过 CDN 加载，不再打包进 dist/。');
-console.log('运行 npm run preview 预览；也可将 dist/ 交给静态 Web 服务器托管。');
+console.log('运行 npm run preview 启动包含协同和 SQLite 持久化的服务。');

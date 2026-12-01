@@ -1,13 +1,22 @@
-import { STORAGE_KEY, createWorkspace, loadWorkspace, fieldValue, valueOf, normalizeValue, updateRecord, projectRecords, gridRows, leafGroups, groupFields, sortRules, makeView, saveField, deleteField, newTable, defaultsFor, TYPES, VIEW_TYPES, editable, History, dateKey, relativeDate, addDays, uid } from './model.js';
+import { createWorkspace, fieldValue, valueOf, normalizeValue, updateRecord, projectRecords, gridRows, leafGroups, groupFields, sortRules, makeView, saveField, deleteField, newTable, defaultsFor, TYPES, VIEW_TYPES, editable, dateKey, relativeDate, addDays, uid } from './model.js';
+import { GC, connectWorkspace } from './collaboration.js';
+import { SharedHistory, difference, applyChanges } from './shared-model.js';
 
-GC.Spread.Sheets.LicenseKey = "GrapeCity-Internal-Use-Only,grapecity,*.grapecity.com.cn,412731946916519#B1baJdnSNlTb8FkdwhGMmpmcjNVZw84QSRkczRkUUVmN6JmTnlDdrIndWVWcXt4VYZXUVFDamlEVpBjaSFldyYlb9oVeodkerUUZwIDewNXYPJmeNdVWOxkW4pUSCpFRlR4QiJ5QkVTZCh7KlFDbYVzRXRGOVZ5R0Vje9xETIN5V7Q6d8IWUxF6UwAlWyUWOMN6NCZlZ6NkRX54bOVkRD3yN8k5awlkRxsEUl3USpJkWHJ6N8JUaYVWcKNmQYFWTqpUVLlTQxJzSyNlRp56dhZkclRnWvAFS9YnM7oUeZJHewV6ZvIGR6cjeIRVc4V7MvVGN4wUT6F7VadjVWFXOulzYSpkYT3CSVRWa6Q6MpZmR0VTe4Z5QSNXcsxmI0IyUiwiIDhTR8IUOzEjI0ICSiwCO7gDN4UDN8gTM0IicfJye35XX3JSMDF5ViojIDJCLikTMuYHIp84QoMlSgQWYlJHcTJiOi8kI1tlOiQmcQJCLiQzM7QDOwACMxETM6IDMyIiOiQncDJCLi86Yu46bj9Se4l6YlBXYydmLqIiOiMXbEJCLikydlhGd4FWTo8Wd99WdoNEIlVHWiojIh94QiwiI9ETN6ETO6QTOxMzNyEDNiojIklkIs4XXiQnchh6QhRXYEJCLikUQiwiI4VWZoNFd49WYHJCLiQXZlh6U4J7bwVmUiwiIlxmYhRFdvZXaQJCLi86bpRXYy3mYhxGbvNkIbpjInxmZiwSZzxWYmpjIyNHZisnOiwmbBJye0ICRiwiI34zZ6kTSCZ5LwF7MzoWUsNkNrlkSzIlT8c7RjN5QyxkQthWMCtkcwQnehdWQNpmd8A7L6JTb5Z7Ktp3eMY"
+const runtimeConfig = await fetch('/runtime-config').then(response => {
+  if (!response.ok) throw new Error('无法读取运行配置');
+  return response.json();
+});
+if (runtimeConfig.licenseKey) GC.Spread.Sheets.LicenseKey = runtimeConfig.licenseKey;
 const S = GC.Spread.Sheets;
 const $ = id => document.getElementById(id);
 const FONT_STACK = 'Inter, "Microsoft YaHei", "微软雅黑", -apple-system, BlinkMacSystemFont, "Noto Sans", "Liberation Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif';
 const sansFont = (size, weight = '') => (weight ? weight + ' ' : '') + size + ' ' + FONT_STACK;
-let workspace = loadWorkspace(localStorage);
+let workspace = createWorkspace();
 let state = workspace.tables.find(t => t.id === workspace.activeTableId);
-let history = new History(workspace);
+let history = new SharedHistory(workspace);
+let collaboration;
+let published = structuredClone(workspace);
+let personalKey;
 let editingId = null;
 let editingFieldId = null;
 let pendingBefore = null;
@@ -19,7 +28,6 @@ let dragFieldId = null;
 let dragDropIndex = -1;
 let rowDropIndex = -1;
 let rowDropAfter = false;
-let storageAvailable = true;
 
 const palette = {
   '待开始': ['#f2eef4', '#7a6b80'], '进行中': ['#f8ebf3', '#941966'], '已完成': ['#e6f5ec', '#319461'], '已暂停': ['#edf0f4', '#8b94a4'],
@@ -510,6 +518,7 @@ class TaskDataProvider {
     return this.rows.flatMap((item, i) => ['group', 'add', 'empty'].includes(item.kind) && i >= row && i < row + rowCount ? [new S.Range(i, 0, 1, this.colCount)] : []);
   }
   setValue(row, col, value, changes) {
+    if (!collaboration?.ready) return true;
     const item = this.rows[row];
     const field = this.fields[col - 1];
     if (view().type !== 'grid' || item?.kind !== 'record' || !field || !editable(field)) return true;
@@ -521,6 +530,13 @@ class TaskDataProvider {
       if (!editFrame) editFrame = requestAnimationFrame(flushEdits);
     } catch (error) { console.warn(error.message); }
     return true; // The provider owns the value; do not write a second copy to Worksheet.
+  }
+  onClear(row, col, rowCount, colCount) {
+    for (let r = row; r < row + rowCount; r++) for (let c = col; c < col + colCount; c++) {
+      const field = this.fields[c - 1];
+      if (field && !field.required && editable(field)) this.setValue(r, c, field.type === 'multiselect' ? [] : '');
+    }
+    return true;
   }
   onMouseDown(row, col, event) {
     if (event.button !== 0) return false;
@@ -598,7 +614,6 @@ class TaskDataProvider {
     return false;
   }
   onContextMenu() { return true; }
-  onClear() { return false; }
   toJSON() { return { typeName: this.typeName }; }
 }
 
@@ -607,12 +622,18 @@ provider.rebuild();
 const dataRange = sheet.dataRanges.add('task-view', provider, new S.Range(0, 0, provider.rowCount, provider.colCount));
 
 function save() {
+  if (!collaboration) return;
+  const changes = difference(published, workspace);
+  if (changes.length) {
+    if (!collaboration.ready) { showToast('连接尚未恢复，请稍后再编辑', 'error'); return; }
+    published = structuredClone(workspace);
+    collaboration.submit(changes);
+  }
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(workspace));
-    storageAvailable = true;
-  } catch (error) { storageAvailable = false; console.warn('本地保存失败', error); }
-  $('storage-status').textContent = storageAvailable ? '保存在此浏览器' : '本次更改未保存';
-  document.querySelector('.storage-dot').style.background = storageAvailable ? '#46b481' : '#d76868';
+    localStorage.setItem(personalKey, JSON.stringify({ activeTableId: workspace.activeTableId,
+      tables: workspace.tables.map(table => ({ id: table.id, activeView: table.activeView,
+        views: table.views.map(({ id, query, collapsed, timelineStart, month }) => ({ id, query, collapsed, timelineStart, month })) })) }));
+  } catch (error) { console.warn('个人视图设置保存失败', error); }
 }
 
 function flushEdits() {
@@ -622,6 +643,7 @@ function flushEdits() {
 }
 
 function commit(label, action) {
+  if (!collaboration?.ready) { showToast('协同连接不可用，请等待恢复', 'error'); return; }
   if(!sheet.endEdit())return;
   if (pendingBefore) flushEdits();
   const before = history.snapshot();
@@ -1025,8 +1047,13 @@ $('delete-record').onclick = async () => {
   if (!await askConfirm({title:'删除记录',message:'删除这条任务？可以通过撤销恢复。',confirmText:'删除',danger:true})) return;
   commit('删除记录', () => { state.records = state.records.filter(r => r.id !== editingId); }); $('record-dialog').close();
 };
-function undo() { sheet.endEdit(); if (pendingBefore) flushEdits(); history.undo();state=workspace.tables.find(t=>t.id===workspace.activeTableId);render(); save(); }
-function redo() { sheet.endEdit(); if (pendingBefore) flushEdits(); history.redo();state=workspace.tables.find(t=>t.id===workspace.activeTableId);render(); save(); }
+function restoreChanges(changes) {
+  if (!collaboration?.ready || !changes.length) return;
+  workspace = applyChanges(workspace, changes); history.document = workspace;
+  state = workspace.tables.find(t => t.id === workspace.activeTableId); render(); save();
+}
+function undo() { if (!collaboration?.ready) return; sheet.endEdit(); if (pendingBefore) flushEdits(); restoreChanges(history.takeUndo()); }
+function redo() { if (!collaboration?.ready) return; sheet.endEdit(); if (pendingBefore) flushEdits(); restoreChanges(history.takeRedo()); }
 $('undo-button').onclick = undo; $('redo-button').onclick = redo;
 const collapseButton = $('collapse-header');
 const collapsibleBlocks = document.querySelectorAll('.site-header,.page-header,.view-caption');
@@ -1124,7 +1151,8 @@ document.addEventListener('mousedown', event => {
 $('reset-button').onclick = () => $('reset-dialog').showModal();
 $('confirm-reset').onclick = () => {
   $('reset-dialog').close();
-  workspace=createWorkspace();state=workspace.tables[0];history=new History(workspace);pendingBefore=null;cancelAnimationFrame(editFrame);editFrame=0;render();save();
+  commit('恢复示例', () => { const fresh = createWorkspace(); Object.keys(workspace).forEach(key => delete workspace[key]); Object.assign(workspace, fresh); state=workspace.tables[0]; });
+  history.clear(); render();
   showToast(`已恢复示例数据，共 ${state.records.length} 条任务`);
 };
 // 线上发布时把这里换成视频链接（CDN / 对象存储）；本地开发用项目根目录的 intro.mp4，
@@ -1297,10 +1325,47 @@ function syncActiveRow() {
 sheet.bind(S.Events.SelectionChanged, syncActiveRow);
 sheet.bind(S.Events.EnterCell, syncActiveRow);
 
-render(); save();
+render();
+const room = new URLSearchParams(location.search).get('room') || 'multi-view-v1';
+personalKey = `multi-view-personal:${room}`;
+let personal;
+try { personal = JSON.parse(localStorage.getItem(personalKey)); } catch (error) { console.warn('无法读取个人视图设置', error); }
+function receiveShared(own = false) {
+  // Keep live form callbacks attached to the same local objects after an ack.
+  // Remote updates rebuild the projection and close forms before replacing it.
+  const next = collaboration.materialize(workspace);
+  if (own && !difference(workspace, next).length) return;
+  if (!own || difference(workspace, next).length) {
+    history.clear();
+    closeCellPicker(false);
+    const dialogs = [...document.querySelectorAll('dialog[open]')];
+    for (const dialog of dialogs) dialog.close();
+    if (dialogs.length) showToast('收到协同更新，请重新打开表单后编辑；未保存的表单内容未提交', 'error');
+  }
+  workspace = next;
+  history.document = workspace;
+  published = structuredClone(workspace);
+  state = workspace.tables.find(t => t.id === workspace.activeTableId);
+  render(); save();
+}
+function collaborationStatus(status, error) {
+  const labels = { connecting: '正在连接协同服务', saving: '正在同步', ready: '已连接协同服务', offline: '连接中断，正在重连', error: '协同异常，请刷新重试' };
+  $('storage-status').textContent = labels[status];
+  $('storage-status').title = error?.message || `房间：${room}`;
+  document.querySelector('.storage-dot').style.background = status === 'ready' ? '#46b481' : status === 'error' ? '#d76868' : '#d59a55';
+  document.querySelector('main')?.toggleAttribute('inert', ['connecting', 'offline', 'error'].includes(status));
+}
+try {
+  collaboration = await connectWorkspace({ room, seed: workspace,
+    beforeRemote() { sheet.endEdit(); if (pendingBefore) flushEdits(); }, onRemote: receiveShared, onStatus: collaborationStatus });
+  workspace = collaboration.materialize(personal || workspace);
+  history.document = workspace; published = structuredClone(workspace);
+  state = workspace.tables.find(t => t.id === workspace.activeTableId);
+  render(); save();
+} catch (error) { collaborationStatus('error', error); console.error('协同初始化失败', error); }
 // Canvas text is painted with whatever font is ready at that moment; repaint once
 // Inter finishes loading so the first paint does not stay on the fallback font.
 if (document.fonts?.ready) document.fonts.ready.then(() => { provider.styleCache.clear(); dataRange.repaint(); });
 // Console inspection entry: no extra diagnostic panels in the business UI.
-window.demo = { spread, sheet, dataRange, provider, get state() { return state; }, get workspace(){return workspace;}, switchView, openRecord, undo, redo };
+window.demo = { spread, sheet, dataRange, provider, get state() { return state; }, get workspace(){return workspace;}, get collaboration(){return collaboration;}, switchView, switchTable, openRecord, commit, undo, redo };
 console.log('DataRange 多维表格已就绪', { version: S.productVersion, views: state.views.map(v => v.name), records: state.records.length });

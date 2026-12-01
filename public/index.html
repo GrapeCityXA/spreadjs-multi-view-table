@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>多维表格</title>
   <link rel="icon" href="./favicon.ico" sizes="any">
-  <link rel="stylesheet" href="https://cdn.grapecity.com.cn/SpreadJS/package-contents/19.2.3/spread-sheets/styles/gc.spread.sheets.excel2013white.css">
+  <link rel="stylesheet" href="./spread.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
 
@@ -118,7 +118,7 @@
             <use href="#i-plus" />
           </svg></button></div>
       <nav id="table-list" aria-label="数据表列表"></nav>
-      <div class="sidebar-bottom"><span class="storage-dot"></span><span id="storage-status">保存在此浏览器</span><button
+      <div class="sidebar-bottom"><span class="storage-dot"></span><span id="storage-status">正在连接协同服务</span><button
           id="reset-button" title="恢复示例数据" aria-label="恢复示例数据">↺</button></div>
     </aside>
     <main>
@@ -231,7 +231,7 @@
   </dialog>
   <dialog id="reset-dialog" class="center-dialog">
     <h2>恢复示例数据</h2>
-    <p>将替换当前工作区的全部数据表、记录、字段和视图，并清空撤销记录，恢复后无法撤销。</p>
+    <p>将替换当前协同房间的全部数据表、记录、字段和视图，所有在线成员都会收到此修改。恢复后无法通过本机撤销。</p>
     <div class="dialog-actions"><button type="button" data-close>取消</button><button type="button" id="confirm-reset"
         class="primary">恢复示例</button></div>
   </dialog>
@@ -328,8 +328,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"><svg>
       <use id="toast-icon" href="#i-check" />
     </svg><span id="toast-text"></span></div>
-  <script src="https://cdn.grapecity.com.cn/SpreadJS/package-contents/19.2.3/spread-sheets/dist/gc.spread.sheets.all.min.js"></script>
-  <!-- Set GC.Spread.Sheets.LicenseKey here before app.js when using a licensed deployment. -->
   <script type="module" src="./app.js"></script>
 
 
