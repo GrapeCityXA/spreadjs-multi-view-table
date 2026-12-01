@@ -36,7 +36,7 @@
 在项目文件夹打开终端，依次运行：
 
 ```powershell
-cd "C:\Users\admin\Documents\ChatGPT\SpreadJS Demo\feishu-datarange-demo"
+cd spreadjs-multi-view-table
 npm ci
 npm start
 ```
