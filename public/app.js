@@ -6,7 +6,16 @@ const $ = id => document.getElementById(id);
 const mobileLayout = window.matchMedia('(max-width: 1000px)');
 const FONT_STACK = 'Inter, "Microsoft YaHei", "微软雅黑", -apple-system, BlinkMacSystemFont, "Noto Sans", "Liberation Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif';
 const sansFont = (size, weight = '') => (weight ? weight + ' ' : '') + size + ' ' + FONT_STACK;
-let workspace = loadWorkspace(localStorage);
+let storageRecovered = false;
+let workspace;
+try {
+  workspace = loadWorkspace(localStorage);
+} catch (error) {
+  storageRecovered = true;
+  console.warn('本地工作区无法读取，已重建示例数据', error);
+  try { localStorage.removeItem(STORAGE_KEY); } catch {}
+  workspace = createWorkspace();
+}
 let state = workspace.tables.find(t => t.id === workspace.activeTableId);
 let history = new History(workspace);
 let editingId = null;
@@ -1360,6 +1369,7 @@ sheet.bind(S.Events.SelectionChanged, syncActiveRow);
 sheet.bind(S.Events.EnterCell, syncActiveRow);
 
 render(); save();
+if (storageRecovered) showToast('本地数据读取失败，已恢复示例数据', 'error');
 // Canvas text is painted with whatever font is ready at that moment; repaint once
 // Inter finishes loading so the first paint does not stay on the fallback font.
 if (document.fonts?.ready) document.fonts.ready.then(() => { provider.styleCache.clear(); dataRange.repaint(); });
