@@ -144,6 +144,12 @@ dialog[open]::backdrop{opacity:1}
 .mobile-history{display:flex;gap:12px;padding:12px 16px;border-top:1px solid var(--line)}
 .mobile-history button{width:auto;gap:8px}
 .mobile-history button::after{content:attr(aria-label)}
+.collaboration-users{display:flex;align-items:center;gap:7px;flex-shrink:0}
+.current-user-label{color:#68748b;font-size:11px;white-space:nowrap}
+#current-user{height:32px;max-width:150px;padding:0 7px;border:1px solid var(--line);border-radius:6px;background:#fff;color:#50596c}
+.collaboration-users .avatar-stack{display:flex;margin-left:5px}
+.collaboration-users .avatar-stack b{background:var(--member-color);margin-left:-4px}
+.workspace-warning{margin:9px 0 0;color:#a02b4b;font-size:12px}
 @media(max-width:1000px){
   body{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
   .mobile-only{display:inline-flex}
@@ -222,6 +228,11 @@ dialog[open]::backdrop{opacity:1}
   #mobile-tools-mount .calendar-control select{flex:1;height:42px;font-size:16px;min-width:0}
   .toast{max-width:calc(100vw - 24px);white-space:normal;bottom:calc(40px + env(safe-area-inset-bottom))}
   .intro-dialog{padding:0}
+}
+@media(max-width:650px){
+  .title-row{flex-wrap:wrap}
+  .collaboration-users{flex-basis:100%;justify-content:flex-end}
+  #current-user{height:36px;font-size:16px}
 }
 @media(max-width:1000px) and (max-height:500px){
   .site-header{display:none}

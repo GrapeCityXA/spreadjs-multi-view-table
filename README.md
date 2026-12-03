@@ -1,6 +1,6 @@
 # 多维表格协同任务管理
 
-这个示例用一个 SpreadJS Workbook 管理任务、客户跟进和内容排期数据。表格、看板、日历、甘特和画册从同一组 DataManager 本地 JSON 数据生成，多个浏览器通过同一个 room 协同编辑。
+这个示例用一个 SpreadJS Workbook 管理任务、客户跟进和内容排期数据。表格、看板、日历、甘特和画册从同一组 DataManager 本地 JSON 数据生成，多个标签页通过同一个 room 协同编辑，并通过 Presence 查看在线成员。
 
 ## 运行环境
 
@@ -18,7 +18,7 @@ npm ci
 npm start
 ```
 
-打开 [http://localhost:5188/?room=multi-view-datamanager-v1](http://localhost:5188/?room=multi-view-datamanager-v1)，再在另一浏览器打开相同地址。相同 `room` 加入同一协作文档，不同 `room` 使用独立工作区。首次打开新 room 时会创建三张示例数据表。
+打开 [http://localhost:5188/?room=multi-view-datamanager-v1](http://localhost:5188/?room=multi-view-datamanager-v1)，再在同一浏览器的另一个标签页打开相同地址。相同 `room` 加入同一协作文档，不同 `room` 使用独立工作区。可编辑用户首次打开新房间时会创建三张示例数据表。
 
 旧版协同 room 使用事务表格式，无法直接作为本版本的 DataManager 数据工作区。升级后请使用一个新的 room 名称。房间数据保存在服务端配置的 SQLite 文件中。
 
@@ -32,6 +32,17 @@ npm run preview
 ```
 
 协同功能需要 Node.js 服务，不能只把 `dist/` 部署为静态文件。
+
+## 切换身份与在线成员
+
+1. 在同一浏览器打开两个标签页，访问同一个地址，例如 [http://localhost:5188/?room=team-demo](http://localhost:5188/?room=team-demo)。每个标签页独立记住自己选的用户，刷新后仍使用该身份。
+2. 在右上角的 **当前用户** 下拉框中，分别选择 **周北北（可编辑）** 和 **刘贝拉（只读）**。两个标签页都能看到房间内的在线头像。切换身份或关闭标签页后，其他页面的头像会更新。
+3. 用周北北添加一条记录，在两页的记录详情中查看 **创建人**。新建记录会保存为周北北，之后切换身份也不会改变该记录的创建人。
+4. 用刘贝拉切换数据表、切换视图并打开详情。刘贝拉可以看到其他成员提交的修改，编辑、拖动、删除和配置共享视图等写入操作由页面和服务端共同拦截。
+
+林晓、周北北和黄泡泡为可编辑用户。新房间需要先由其中一位初始化，刘贝拉可以加入已有房间。下拉框中的身份和角色用于演示，接入业务系统时需替换为真实身份认证。
+
+![同一房间内的两个在线用户](docs/images/collaboration-presence.png)
 
 ## 操作
 
@@ -49,16 +60,6 @@ npm run preview
 
 窗口宽度不超过 1000px 时使用紧凑布局。视图标签可横向滑动，字段配置、筛选、分组、排序、视图设置及撤销／重做位于“更多操作”面板中。日期字段在窄屏下可输入或选择有效日期。
 
-以下为 390 × 844 浏览器视口中的页面效果：
-
-| 表格视图 | 更多操作 |
-| --- | --- |
-| ![移动端表格](docs/images/mobile-grid.jpg) | ![移动端更多操作](docs/images/mobile-tools.jpg) |
-
-| 单列看板（390 × 844） | 双列看板（700 × 480） |
-| --- | --- |
-| ![单列看板](docs/images/mobile-board-single.jpg) | ![双列看板](docs/images/mobile-board-double.jpg) |
-
 ## Workbook 与 DataManager
 
 页面只有一个协同 Workbook。可见 Worksheet 通过 DataRange Provider 绘制五种业务视图；同一 Workbook 的 DataManager 保存业务数据。用于 DataManager 行操作的 TableSheet 位于这个 Workbook 中，页面隐藏工作表标签，因此用户看到的是多视图页面。
@@ -67,7 +68,7 @@ DataManager 采用本地 JSON 数据。`businessMetadata` 表保存成员、数�
 
 同一记录的不同字段落在不同 DataManager 行，减少并发编辑不同字段时对同一行造成的冲突。每个数据源使用 `CellBindingSource(view)`，通过 `activeRecordIndex()` 定位属性行、`getValue()` 读取 `id` 和 `payload`、`setValue()` 更新已有行的 `payload`。新增属性行使用 TableSheet 的 `addRow()`，有待保存的新增行时调用 `saveRow()`。删除的属性保留删除标记，避免并发编辑让已删除的记录重新出现。删除大量记录或数据表会使删除标记和协同快照逐步增长。
 
-本地 DataManager JSON 数据可通过 SpreadJS 协同同步。远程 URL、函数处理器及 CSV/XML 数据源的数据集更新不在此同步模式内。此模式不提供在线成员光标或选区状态。
+本地 DataManager JSON 数据可通过 SpreadJS 协同同步。远程 URL、函数处理器及 CSV/XML 数据源的数据集更新不在此同步模式内。右上角的在线头像通过 Presence 订阅同一房间其他用户的状态。
 
 ## SQLite 读取与写入
 
@@ -113,9 +114,10 @@ node --env-file=.env server.js
 | `public/app.js` | DataRange Provider、五种视图、业务操作及页面状态。 |
 | `public/model.js` | 示例数据、字段校验、视图投影和业务规则。 |
 | `public/shared-model.js` | 业务属性差异、工作区恢复和撤销操作。 |
-| `public/collaboration.js` | 单 Workbook 的 DataManager 属性表、CellBindingSource、协同 OT 文档和远端刷新。 |
+| `public/collaboration.js` | 单 Workbook 的 DataManager 属性表、CellBindingSource、协同 OT 文档和远端刷新和 Presence 状态。 |
+| `public/demo-users.js` | 页面与服务端共用的示例成员和角色。 |
 | `public/workspace-recovery.js` | 早期 DataManager 房间缺少数据表或视图时的恢复。 |
-| `server.js` | 协同服务启动、SQLite 存储与表和视图的提交校验。 |
+| `server.js` | 协同服务启动、SQLite 存储、只读写入拦截及表和视图的提交校验。 |
 | `scripts/build.js` | 构建页面与 SpreadJS 依赖到 `dist/`。 |
 
 已确认的 GitHub 仓库为 [GrapeCityXA/spreadjs-multi-view-table](https://github.com/GrapeCityXA/spreadjs-multi-view-table)。

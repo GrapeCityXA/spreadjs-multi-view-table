@@ -3,8 +3,10 @@ import path from 'node:path';
 import { createStaticServer } from './scripts/static-server.js';
 import { distRoot } from './scripts/paths.js';
 import { structureGuardMessage } from './public/shared-model.js';
+import { demoReadOnlyMessage, demoRoomNeedsEditorMessage, findDemoUser } from './public/demo-users.js';
 import { Server } from '@grapecity-software/js-collaboration';
 import * as OT from '@grapecity-software/js-collaboration-ot';
+import { presenceFeature } from '@grapecity-software/js-collaboration-presence';
 import { type } from '@grapecity-software/spread-sheets-collaboration';
 import { SqliteDb } from '@grapecity-software/js-collaboration-ot-sqlite';
 import sqlite3 from 'sqlite3';
@@ -33,6 +35,15 @@ await new Promise((resolve, reject) => db.exec(`
 `, error => error ? reject(error) : resolve()));
 OT.TypesManager.register(type);
 const documents = new OT.DocumentServices({ db: new SqliteDb(db) });
+
+documents.use('submit', async ({ connection, request }, next) => {
+  const user = connection?.tags.get('demoUser');
+  if (!user?.canEdit) {
+    const message = request.op.create ? demoRoomNeedsEditorMessage : demoReadOnlyMessage;
+    return next(new Error(message));
+  }
+  return next();
+});
 
 function workspaceIssues(rows) {
   const rowIds = new Set();
@@ -97,9 +108,15 @@ documents.use('commit', async ({ request }, next) => {
 
 const server = createStaticServer({ root: distRoot, runtimeConfig: { licenseKey: process.env.SPREADJS_LICENSE || '' } });
 const collaborationServer = new Server({ httpServer: server });
+collaborationServer.use('connect', async ({ connection }, next) => {
+  const user = findDemoUser(connection.auth?.userId);
+  if (user) connection.tags.set('demoUser', user);
+  return next();
+});
 if (process.env.SPREADJS_LICENSE) collaborationServer.licenseKey = process.env.SPREADJS_LICENSE;
 if (process.env.SPREADJS_SERVER_LICENSE) collaborationServer.serverLicenseKey = process.env.SPREADJS_SERVER_LICENSE;
 collaborationServer.useFeature(OT.documentFeature(documents));
+collaborationServer.useFeature(presenceFeature());
 server.on('error', error => {
   console.error(error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用，请设置 PORT 后重试。` : error.message);
   process.exitCode = 1;

@@ -2,8 +2,10 @@ import * as GC from '@grapecity-software/spread-sheets';
 import '@grapecity-software/spread-sheets-tablesheet';
 import '@grapecity-software/spread-sheets-collaboration-addon';
 import { Client } from '@grapecity-software/js-collaboration-client';
+import { Presence } from '@grapecity-software/js-collaboration-presence-client';
 import * as OT from '@grapecity-software/js-collaboration-ot-client';
 import { type } from '@grapecity-software/spread-sheets-collaboration-client';
+import { demoReadOnlyMessage, demoRoomNeedsEditorMessage, findDemoUser } from './demo-users.js';
 import { replay, sharedProperties, structureGuardMessage } from './shared-model.js';
 import { planWorkspaceRecovery } from './workspace-recovery.js';
 
@@ -45,10 +47,12 @@ function propertyKind(key) {
   return JSON.parse(key)[0];
 }
 
-export async function connectWorkspace({ workbook, room, seed, beforeRemote, onRemote, onStatus }) {
-  const connection = new Client().connect(room);
+export async function connectWorkspace({ workbook, room, seed, userId, beforeRemote, onRemote, onStatus, onPresence }) {
+  const canEdit = findDemoUser(userId)?.canEdit;
+  const connection = new Client().connect(room, { auth: { userId } });
   const doc = new OT.SharedDoc(connection);
   const recordStores = new Map();
+  let presence;
   let metadataStore;
   let properties = new Map();
   let failure = null;
@@ -79,9 +83,42 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     return queue;
   };
 
-  connection.on('connect', status);
-  connection.on('disconnect', status);
-  connection.on('reconnect', status);
+  function startPresence() {
+    if (!initialized || !connection.connected || presence || failure) return;
+    const session = new Presence(connection);
+    presence = session;
+    const refresh = () => {
+      if (presence !== session) return;
+      onPresence(Object.values(session.otherStates).map(state => state?.userId).filter(findDemoUser));
+    };
+    session.on('add', refresh);
+    session.on('update', refresh);
+    session.on('remove', refresh);
+    session.subscribe().then(() => {
+      if (presence !== session) return;
+      session.submitLocalState({ userId });
+      refresh();
+    }).catch(error => {
+      if (presence !== session) return;
+      stopPresence();
+      console.warn('无法订阅协同在线状态', error);
+    });
+  }
+
+  function stopPresence() {
+    presence?.destroy();
+    presence = null;
+    onPresence([]);
+  }
+
+  function onConnect() {
+    status();
+    startPresence();
+  }
+
+  connection.on('connect', onConnect);
+  connection.on('reconnect', onConnect);
+  connection.on('disconnect', () => { stopPresence(); status(); });
   doc.on('error', reportUnexpectedError);
 
   function activateDisplaySheet() {
@@ -306,6 +343,7 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     await doc.fetch();
     const existingDocument = Boolean(doc.type);
     if (!doc.type) {
+      if (!canEdit) throw new Error(demoRoomNeedsEditorMessage);
       const initial = [...sharedProperties(seed)];
       const metadata = initial.filter(([key]) => propertyKind(key) !== 'record');
       const recordsByTable = new Map();
@@ -340,7 +378,7 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     await doc.subscribe();
     await loadSnapshot();
     workbook.collaboration.onChangeSet(changeSet => {
-      if (reconciling) return;
+      if (reconciling || !canEdit) return;
       const dataOps = changeSet.ops.filter(operation => operation.module === 'dataManager');
       if (!dataOps.length) return;
       const acknowledgement = doc.submitOp({ ...changeSet, ops: dataOps }, { source: connection.id });
@@ -350,6 +388,7 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
 
     const repair = planWorkspaceRecovery(materialize(seed));
     if (repair) {
+      if (!canEdit) throw new Error('请切换到可编辑用户以恢复房间。');
       await writeChanges(repair.changes);
       if (planWorkspaceRecovery(materialize(seed))) throw new Error('旧房间结构恢复失败，请检查协同数据库。');
       recoveryMessage = repair.message;
@@ -359,7 +398,7 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     await queue;
 
     initialized = true;
-    status();
+    onConnect();
   } catch (error) {
     connection.close();
     doc.destroy();
@@ -374,8 +413,23 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     get queue() { return queue; },
     recoveryMessage,
     materialize,
+    async whenIdle() {
+      if (!pending.size) return;
+      const connectionError = () => new Error('连接已中断，请等待未完成的修改同步后再切换。');
+      if (!connection.connected) throw connectionError();
+      let disconnected;
+      try {
+        await Promise.race([queue, new Promise((_, reject) => {
+          disconnected = connection.on('disconnect', () => reject(connectionError()));
+        })]);
+        if (failure) throw failure;
+      } finally {
+        connection.off('disconnect', disconnected);
+      }
+    },
     submit(changes) {
       if (!changes.length) return queue;
+      if (!canEdit) throw new Error(demoReadOnlyMessage);
       if (!connection.connected || failure) throw new Error('协同连接不可用，恢复连接后再编辑。');
       const id = Symbol();
       pending.set(id, changes);
@@ -388,6 +442,8 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
       });
     },
     destroy() {
+      if (connection.connected) presence?.removeLocalState();
+      stopPresence();
       connection.close();
       doc.destroy();
     }

@@ -1,6 +1,7 @@
 import { createWorkspace, fieldValue, valueOf, normalizeValue, updateRecord, projectRecords, gridRows, leafGroups, groupFields, sortRules, makeView, saveField, deleteField, newTable, defaultsFor, TYPES, VIEW_TYPES, editable, dateKey, relativeDate, addDays, uid } from './model.js';
 import { GC, connectWorkspace } from './collaboration.js';
 import { SharedHistory, difference, applyChanges, structureGuardMessage } from './shared-model.js';
+import { demoUsers, defaultDemoUser, findDemoUser, demoReadOnlyMessage, demoRoomNeedsEditorMessage } from './demo-users.js';
 
 const runtimeConfig = await fetch('/runtime-config').then(response => {
   if (!response.ok) throw new Error('无法读取运行配置');
@@ -9,15 +10,22 @@ const runtimeConfig = await fetch('/runtime-config').then(response => {
 if (runtimeConfig.licenseKey) GC.Spread.Sheets.LicenseKey = runtimeConfig.licenseKey;
 const S = GC.Spread.Sheets;
 const $ = id => document.getElementById(id);
+const room = new URLSearchParams(location.search).get('room') || 'multi-view-datamanager-v1';
+const personalKey = `multi-view-personal:${room}`;
+const demoUserKey = `multi-view-user:${room}`;
+let currentUser = defaultDemoUser;
+try { currentUser = findDemoUser(sessionStorage.getItem(demoUserKey)) || defaultDemoUser; }
+catch (error) { console.warn('无法读取当前用户', error); }
 const mobileLayout = window.matchMedia('(max-width: 1000px)');
 const FONT_STACK = 'Inter, "Microsoft YaHei", "微软雅黑", -apple-system, BlinkMacSystemFont, "Noto Sans", "Liberation Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif';
 const sansFont = (size, weight = '') => (weight ? weight + ' ' : '') + size + ' ' + FONT_STACK;
 let workspace = createWorkspace();
+workspace.currentUser = currentUser.name;
 let state = workspace.tables.find(t => t.id === workspace.activeTableId);
 let history = new SharedHistory(workspace);
 let collaboration;
+let switchingUser = false;
 let published = structuredClone(workspace);
-let personalKey;
 let editingId = null;
 let editingTableId = null;
 let editingFieldId = null;
@@ -206,6 +214,7 @@ function renderCellPicker(picker) {
   placeMenu(menu, picker.anchor);
 }
 function openCellPicker(recordId, field, row, col) {
+  if (!currentUser.canEdit) return;
   closeCellPicker(false);
   const host = $('ss').getBoundingClientRect();
   const rect = sheet.getCellRect(row, col);
@@ -256,8 +265,9 @@ class FieldCell extends S.CellTypes.Base {
     } else if (this.field.type === 'rating') {
       ctx.font = sansFont('14px'); ctx.fillStyle = '#dba943'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText('★'.repeat(Number(value) || 0) + '☆'.repeat(5 - (Number(value) || 0)), x + 10, y + h / 2);
     } else if (this.field.type === 'button') {
-      rounded(ctx, x + 10, y + h / 2 - 11, Math.min(w - 20, 88), 22, 5, '#f8ebf3', '#e8d9e1');
-      ctx.font = sansFont('11px'); ctx.fillStyle = '#7d2a5e'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String(value), x + 54, y + h / 2);
+      const disabled = this.field.action === 'complete' && !currentUser.canEdit;
+      rounded(ctx, x + 10, y + h / 2 - 11, Math.min(w - 20, 88), 22, 5, disabled ? '#f1f3f7' : '#f8ebf3', disabled ? '#e4e9f1' : '#e8d9e1');
+      ctx.font = sansFont('11px'); ctx.fillStyle = disabled ? '#68748b' : '#7d2a5e'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String(value), x + 54, y + h / 2);
     }
     else {
       ctx.font = this.field.id === 'title' ? sansFont('12px') : sansFont('11px');
@@ -331,7 +341,7 @@ class IndexCell extends S.CellTypes.Base {
   paint(ctx, value, x, y, w, h, style, context) {
     if (!ctx) return;
     const active = context?.sheet ? context.sheet.getActiveRowIndex() === context.row : false;
-    const canDrag = active && !sortRules(view()).length;
+    const canDrag = currentUser.canEdit && active && !sortRules(view()).length;
     ctx.save();
     ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
     ctx.textBaseline = 'middle';
@@ -374,7 +384,9 @@ class CardCell extends S.CellTypes.Base {
       clippedText(ctx, groupTitle(value.key), x + 35, y + h / 2, w - 100);
       rounded(ctx, x + w - 75, y + 19, 23, 21, 5, '#e8edf4');
       ctx.font = sansFont('10px'); ctx.textAlign = 'center'; ctx.fillStyle = '#909bae'; ctx.fillText(value.count, x + w - 63.5, y + 29.5);
-      ctx.textAlign = 'left'; ctx.font = sansFont('20px'); ctx.fillStyle = '#9ca8bb'; ctx.fillText('+', x + w - 35, y + h / 2);
+      if (currentUser.canEdit) {
+        ctx.textAlign = 'left'; ctx.font = sansFont('20px'); ctx.fillStyle = '#9ca8bb'; ctx.fillText('+', x + w - 35, y + h / 2);
+      }
     } else if (value.kind === 'card') {
       const record = value.record;
       rounded(ctx, x + 12, y + 3, w - 24, h - 12, 7, '#fff', '#e4e9f1');
@@ -384,7 +396,8 @@ class CardCell extends S.CellTypes.Base {
     } else if (value.kind === 'boardAdd') {
       ctx.font = sansFont('12px'); ctx.fillStyle = '#9aa6b9'; ctx.textBaseline = 'middle'; ctx.fillText('+  添加任务', x + 25, y + 27);
     } else if (value.kind === 'calendarDay') {
-      ctx.fillStyle=value.outside?'#f7f8fb':'#fff';ctx.fillRect(x,y,w,h);ctx.fillStyle='#f8f9fc';ctx.fillRect(x,y,w,28);ctx.font=sansFont('11px');ctx.fillStyle=value.outside?'#b3bbc9':'#778197';ctx.textBaseline='middle';ctx.fillText(value.label,x+10,y+14);ctx.fillText('+',x+w-16,y+14);
+      ctx.fillStyle=value.outside?'#f7f8fb':'#fff';ctx.fillRect(x,y,w,h);ctx.fillStyle='#f8f9fc';ctx.fillRect(x,y,w,28);ctx.font=sansFont('11px');ctx.fillStyle=value.outside?'#b3bbc9':'#778197';ctx.textBaseline='middle';ctx.fillText(value.label,x+10,y+14);
+      if (currentUser.canEdit) ctx.fillText('+',x+w-16,y+14);
       if(value.today){ctx.fillStyle='#941966';ctx.beginPath();ctx.arc(x+w-18,y+17,4,0,Math.PI*2);ctx.fill();}
       value.records.slice(0,2).forEach((record,i)=>{const cy=y+33+i*25;rounded(ctx,x+5,cy,w-10,21,4,colorFor(record.status)[0]);ctx.fillStyle=colorFor(record.status)[1];ctx.fillRect(x+5,cy,3,21);ctx.font=sansFont('10px');ctx.fillStyle='#465168';ctx.textAlign='left';clippedText(ctx,record.title,x+12,cy+11,w-22);});
       if(value.records.length>2){ctx.font=sansFont('10px');ctx.fillStyle='#8a5172';ctx.fillText(`查看全部 ${value.records.length} 项`,x+8,y+h-10);}
@@ -421,6 +434,7 @@ class TaskDataProvider {
     this.records = projectRecords(state,current);
     this.groups = current.type === 'board' ? leafGroups(state,current) : [];
     this.rows = current.type === 'grid' ? gridRows(state, current) : [];
+    if (!currentUser.canEdit) this.rows = this.rows.filter(item => item.kind !== 'add');
     if(current.type==='calendar') {
       const [year,month]=current.month.split('-').map(Number),first=new Date(year,month-1,1),offset=(first.getDay()+6)%7;
       this.calendarStart=relativeDate(-offset,first);this.calendarDays=Array.from({length:42},(_,i)=>addDays(this.calendarStart,i));
@@ -429,7 +443,7 @@ class TaskDataProvider {
     else if(current.type==='gallery') { this.galleryColumns=Math.max(1,Math.floor(($('ss').clientWidth||1000)/250));this.rowCount=Math.max(1,Math.ceil(this.records.length/this.galleryColumns));this.colCount=this.galleryColumns; }
     else {
       this.rowCount = current.type === 'grid' ? this.rows.length : Math.max(1, ...this.groups.map(g => g.records.length)) + 2;
-      this.colCount = current.type === 'grid' ? this.fields.length + 2 : Math.max(1, this.groups.length);
+      this.colCount = current.type === 'grid' ? this.fields.length + (currentUser.canEdit ? 2 : 1) : Math.max(1, this.groups.length);
     }
     this.styleCache = new Map();
   }
@@ -463,13 +477,13 @@ class TaskDataProvider {
       if (row === 0) return { kind: 'boardHeader', key: group.labels.join(' / '), count: group.records.length };
       const record = group.records[row - 1];
       if (record) return { kind: 'card', record };
-      return row === group.records.length + 1 ? { kind: 'boardAdd' } : null;
+      return currentUser.canEdit && row === group.records.length + 1 ? { kind: 'boardAdd' } : null;
     }
     const item = this.rows[row];
     if (!item) return null;
     if (item.kind === 'header') {
       if (col === 0) return '#';
-      if (col === this.colCount - 1) return '+';
+      if (currentUser.canEdit && col === this.colCount - 1) return '+';
       const field = this.fields[col - 1];
       if (!field) return null;
       return { kind: 'header', icon: fieldIcons[field.type], text: field.name };
@@ -502,7 +516,7 @@ class TaskDataProvider {
       style.borderBottom = new S.LineBorder('#edf0f5', S.LineStyle.thin);
       if (item?.kind === 'record') {
         if (field) {
-          style.cellType = this.cells.get(field.id); style.locked = !editable(field);
+          style.cellType = this.cells.get(field.id); style.locked = !currentUser.canEdit || !editable(field);
           // Business dates are ISO strings. Automatic date parsing would pass an
           // /OADate(...)/ marker to the provider instead of the editor's value.
           if (field.type === 'date') style.formatter = '@';
@@ -529,7 +543,7 @@ class TaskDataProvider {
     return this.rows.flatMap((item, i) => ['group', 'add', 'empty'].includes(item.kind) && i >= row && i < row + rowCount ? [new S.Range(i, 0, 1, this.colCount)] : []);
   }
   setValue(row, col, value, changes) {
-    if (!collaboration?.ready) return true;
+    if (switchingUser || !currentUser.canEdit || !collaboration?.ready) return true;
     const item = this.rows[row];
     const field = this.fields[col - 1];
     if (view().type !== 'grid' || item?.kind !== 'record' || !field || !editable(field)) return true;
@@ -543,6 +557,7 @@ class TaskDataProvider {
     return true; // The provider owns the value; do not write a second copy to Worksheet.
   }
   onClear(row, col, rowCount, colCount) {
+    if (!currentUser.canEdit) return true;
     for (let r = row; r < row + rowCount; r++) for (let c = col; c < col + colCount; c++) {
       const field = this.fields[c - 1];
       if (field && !field.required && editable(field)) this.setValue(r, c, field.type === 'multiselect' ? [] : '');
@@ -558,29 +573,30 @@ class TaskDataProvider {
       if (row === 0) {
         const rect = sheet.getCellRect(0, col);
         const host = $('ss').getBoundingClientRect();
-        if (event.clientX - host.left > rect.x + rect.width - 48) openRecord(null, group.values);
+        if (currentUser.canEdit && event.clientX - host.left > rect.x + rect.width - 48) openRecord(null, group.values);
         return true;
       }
       const record = this.recordAt(row, col);
-      if (record) drag = { kind: 'card', id: record.id, x: event.clientX, y: event.clientY, sourceColumn: col, moved: false };
-      else if (row === group.records.length + 1) openRecord(null, group.values);
+      if (record && currentUser.canEdit) drag = { kind: 'card', id: record.id, x: event.clientX, y: event.clientY, sourceColumn: col, moved: false };
+      else if (!record && currentUser.canEdit && row === group.records.length + 1) openRecord(null, group.values);
       return true;
     }
     if(view().type==='calendar'){
       if(row<1)return true;
       const day=this.calendarDays[(row-1)*7+col],value=this.getValue(row,col),rect=sheet.getCellRect(row,col),host=$('ss').getBoundingClientRect(),dy=event.clientY-host.top-rect.y,dx=event.clientX-host.left-rect.x;
       if(!view().dateField){showToast('请先添加日期字段并在日历中选择','error');return true;}
-      if(dy<28&&dx>rect.width-28){openRecord(null,{[view().dateField]:day});return true;}
+      if(currentUser.canEdit&&dy<28&&dx>rect.width-28){openRecord(null,{[view().dateField]:day});return true;}
       const index=Math.floor((dy-33)/25),record=dy>=33&&index<2?value.records[index]:null;
-      if(record)drag={kind:'calendar',id:record.id,field:view().dateField,x:event.clientX,y:event.clientY,moved:false};
+      if(record&&currentUser.canEdit)drag={kind:'calendar',id:record.id,field:view().dateField,x:event.clientX,y:event.clientY,moved:false};
+      else if(record)openRecord(record.id);
       else if(value.records.length)showRecordList(day,value.records,{[view().dateField]:day});
-      else openRecord(null,{[view().dateField]:day});
+      else if(currentUser.canEdit)openRecord(null,{[view().dateField]:day});
       return true;
     }
     if(view().type==='gantt'){
       const record=this.recordAt(row,col);if(!record)return true;
       const start=record[view().startField],end=record[view().endField],day=addDays(view().timelineStart,col-2),rect=sheet.getCellRect(row,col),host=$('ss').getBoundingClientRect(),dx=event.clientX-host.left-rect.x;
-      if(col>=2&&start&&end&&start<=day&&day<=end&&view().startField!==view().endField)drag={kind:'gantt',mode:day===start&&dx<10?'start':day===end&&dx>rect.width-10?'end':'move',id:record.id,start,end,startField:view().startField,endField:view().endField,sourceColumn:col,x:event.clientX,y:event.clientY,moved:false};
+      if(currentUser.canEdit&&col>=2&&start&&end&&start<=day&&day<=end&&view().startField!==view().endField)drag={kind:'gantt',mode:day===start&&dx<10?'start':day===end&&dx>rect.width-10?'end':'move',id:record.id,start,end,startField:view().startField,endField:view().endField,sourceColumn:col,x:event.clientX,y:event.clientY,moved:false};
       else openRecord(record.id);return true;
     }
     if(view().type==='gallery'){const record=this.recordAt(row,col);if(record)openRecord(record.id);return true;}
@@ -593,11 +609,12 @@ class TaskDataProvider {
       render(); save(); return true;
     }
     if (item?.kind === 'add') { startInlineRecord(item.values || (groupFields(view())[0] ? { [groupFields(view())[0]]: item.key } : {})); return true; }
-    if (row === 0 && col === this.colCount - 1) { openNewField(); return true; }
+    if (currentUser.canEdit && row === 0 && col === this.colCount - 1) { openNewField(); return true; }
     if (item?.kind === 'record' && col === 0) {
       sheet.setActiveCell(row, 0);
       sheet.setSelection(row, 0, 1, this.colCount);
-      drag = { kind: 'row', id: item.id, x: event.clientX, y: event.clientY, moved: false };
+      if (currentUser.canEdit) drag = { kind: 'row', id: item.id, x: event.clientX, y: event.clientY, moved: false };
+      else openRecord(item.id);
       return true;
     }
     const titleCol = this.fields.findIndex(field => field.id === 'title') + 1;
@@ -605,7 +622,16 @@ class TaskDataProvider {
       const rect = sheet.getCellRect(row, col), host = $('ss').getBoundingClientRect();
       if (event.clientX - host.left > rect.x + rect.width - 54) { openRecord(item.id); return true; }
     }
-    if(item?.kind==='record'&&this.fields[col-1]?.type==='button'){const field=this.fields[col-1];if(field.action==='complete'){const status=state.fields.find(f=>f.id==='status');if(status?.options?.includes('已完成'))commit('快捷完成任务',()=>updateRecord(state,item.id,{status:'已完成'}));else showToast('当前表需要包含“已完成”选项的状态字段','error');}else openRecord(item.id);return true;}
+    const field = this.fields[col - 1];
+    if (item?.kind === 'record' && field?.type === 'button') {
+      if (field.action !== 'complete') openRecord(item.id);
+      else if (currentUser.canEdit) {
+        const status = state.fields.find(f => f.id === 'status');
+        if (status?.options?.includes('已完成')) commit('快捷完成任务', () => updateRecord(state, item.id, { status: '已完成' }));
+        else showToast('当前表需要包含“已完成”选项的状态字段', 'error');
+      }
+      return true;
+    }
     return false;
   }
   onDoubleClick(row, col) {
@@ -614,7 +640,7 @@ class TaskDataProvider {
       if (record) openRecord(record.id);
       return true;
     }
-    if (view().type === 'grid') {
+    if (currentUser.canEdit && view().type === 'grid') {
       const item = this.rows[row];
       const field = this.fields[col - 1];
       if (item?.kind === 'record' && field && ['select','person','multiselect'].includes(field.type)) {
@@ -636,11 +662,13 @@ let dataRangeReady = false;
 
 function save() {
   if (!collaboration) return;
-  const changes = difference(published, workspace);
-  if (changes.length) {
-    if (!collaboration.ready) { showToast('连接尚未恢复，请稍后再编辑', 'error'); return; }
-    published = structuredClone(workspace);
-    collaboration.submit(changes);
+  if (currentUser.canEdit) {
+    const changes = difference(published, workspace);
+    if (changes.length) {
+      if (!collaboration.ready) { showToast('连接尚未恢复，请稍后再编辑', 'error'); return; }
+      published = structuredClone(workspace);
+      collaboration.submit(changes);
+    }
   }
   try {
     localStorage.setItem(personalKey, JSON.stringify({ activeTableId: workspace.activeTableId,
@@ -656,14 +684,17 @@ function flushEdits() {
 }
 
 function commit(label, action) {
-  if (!collaboration?.ready) { showToast('协同连接不可用，请等待恢复', 'error'); return; }
-  if(!sheet.endEdit())return;
+  if (switchingUser) return false;
+  if (!currentUser.canEdit) { showToast(demoReadOnlyMessage, 'error'); return false; }
+  if (!collaboration?.ready) { showToast('协同连接不可用，请等待恢复', 'error'); return false; }
+  if (!sheet.endEdit()) return false;
   if (pendingBefore) flushEdits();
   const before = history.snapshot();
   action();
   history.record(before);
   render(); save();
   console.log(label, { records: state.records.length, activeView: state.activeView });
+  return true;
 }
 
 function render() {
@@ -692,7 +723,7 @@ function render() {
           : field.width;
         sheet.setColumnWidth(i + 1, width);
       });
-      sheet.setColumnWidth(provider.colCount - 1, 45);
+      if (currentUser.canEdit) sheet.setColumnWidth(provider.colCount - 1, 45);
       for (let r = 0; r < sheet.getRowCount(); r++) sheet.setRowHeight(r, provider.rows[r]?.kind === 'spacer' ? 14 : provider.rows[r]?.kind === 'group' ? 46 : r === 0 ? 40 : mobileLayout.matches ? 44 : 38);
     } else if(current.type==='board') {
       // Fit whole lanes into the actual canvas viewport, excluding scrollbars.
@@ -759,20 +790,21 @@ function render() {
   $('record-count').textContent = count === state.records.length ? `${count} 条记录` : `${count} / ${state.records.length} 条记录`;
   const groups = leafGroups(state,current);
   $('group-count').textContent = groupFields(current).length ? `${groups.length} 个分组` : '未分组';
-  $('undo-button').disabled = !history.past.length;
-  $('redo-button').disabled = !history.future.length;
-  $('fields-button').disabled = false;
-  $('group-button').disabled=!['grid','board'].includes(current.type);
+  $('undo-button').disabled = !currentUser.canEdit || !history.past.length;
+  $('redo-button').disabled = !currentUser.canEdit || !history.future.length;
+  $('group-button').disabled = !currentUser.canEdit || !['grid','board'].includes(current.type);
   const groupName = groupFields(current).map(id=>state.fields.find(f=>f.id===id)?.name).filter(Boolean).join(' / ');
-  $('view-description').textContent = current.type === 'grid' ? (groupName ? `按${groupName}分组` : '集中查看和编辑全部任务') : `${VIEW_TYPES[current.type]}视图${groupName?` · ${groupName}`:''}`;
+  const gridDescription = currentUser.canEdit ? '集中查看和编辑全部任务' : '集中查看全部任务';
+  $('view-description').textContent = current.type === 'grid' ? (groupName ? `按${groupName}分组` : gridDescription) : `${VIEW_TYPES[current.type]}视图${groupName?` · ${groupName}`:''}`;
   $('view-hint').textContent = current.type === 'grid' ? '双击编辑 · 序号拖拽排序 · 右键删除' : current.type === 'board'?'单击选中 · 双击详情 · 拖动调整分组':current.type==='calendar'?'拖动改期 · 日期右上角＋新增':current.type==='gantt'?'拖动任务条改期 · 两端调整起止日期':'点击记录打开详情';
+  if (!currentUser.canEdit) $('view-hint').textContent = current.type === 'board' ? '双击记录打开详情' : '点击记录打开详情';
   const period=$('period-control');period.replaceChildren();
   const calendarControl=$('calendar-date-control');
   if(current.type==='calendar'){
     const select=$('calendar-date-select');
     setOptions(select,state.fields.filter(f=>f.type==='date').map(f=>({id:f.id,name:f.name})));
     select.value=current.dateField;
-    select.onchange=()=>{current.dateField=select.value;render();save();};
+    select.onchange=()=>{if(!currentUser.canEdit)return;current.dateField=select.value;render();save();};
     calendarControl.hidden=false;
   } else calendarControl.hidden=true;
   if(current.type==='gantt'){
@@ -780,7 +812,7 @@ function render() {
     const label=document.createElement('strong');label.textContent=`${current.timelineStart} 起`;
     const next=document.createElement('button');next.textContent='›';next.title='向后一周';next.onclick=()=>{current.timelineStart=addDays(current.timelineStart,7);render();save();};period.append(prev,label,next);
     const dateFields=state.fields.filter(f=>f.type==='date');
-    for(const key of ['startField','endField']){const select=document.createElement('select');setOptions(select,dateFields.map(f=>({id:f.id,name:f.name})));select.value=current[key];select.setAttribute('aria-label',key==='startField'?'甘特开始字段':'甘特结束字段');select.onchange=()=>{current[key]=select.value;render();save();};period.append(select);}
+    for(const key of ['startField','endField']){const select=document.createElement('select');setOptions(select,dateFields.map(f=>({id:f.id,name:f.name})));select.value=current[key];select.disabled=!currentUser.canEdit;select.setAttribute('aria-label',key==='startField'?'甘特开始字段':'甘特结束字段');select.onchange=()=>{if(!currentUser.canEdit)return;current[key]=select.value;render();save();};period.append(select);}
   }
 }
 
@@ -942,6 +974,7 @@ $('field-list').addEventListener('drop', event => {
 });
 
 function openNewField(field=null) {
+  if (!currentUser.canEdit) return;
   $('fields-dialog').close();
   const form=$('new-field-form');form.reset();$('new-options-label').hidden=true;$('new-field-error').textContent='';editingFieldId=field?.id||null;
   form.elements.name.value=field?.name||'';form.elements.type.value=field?.type||'text';form.elements.options.value=(field?.options||[]).join(',');form.elements.defaultValue.value=field?.defaultValue??'';form.elements.width.value=field?.width||150;
@@ -952,11 +985,12 @@ function openNewField(field=null) {
 }
 
 function startInlineRecord(values = {}) {
+  if (!currentUser.canEdit) return;
   if (!sheet.endEdit()) return;
   if (pendingBefore) flushEdits();
   const id = crypto.randomUUID();
-  const record = { ...defaultsFor(state, workspace.currentUser), ...values, id, title: '' };
-  commit('添加记录', () => { state.records.push(record); });
+  const record = { ...defaultsFor(state, currentUser.name), ...values, id, title: '', __creator: currentUser.name };
+  if (!commit('添加记录', () => { state.records.push(record); })) return;
   const row = provider.rows.findIndex(item => item.kind === 'record' && item.id === id);
   if (row < 0) { showToast('已添加记录，但当前筛选或搜索条件下不可见', 'error'); return; }
   const titleIndex = provider.fields.findIndex(field => field.id === 'title');
@@ -967,14 +1001,18 @@ function startInlineRecord(values = {}) {
 }
 
 function openRecord(id, defaults = {}) {
+  if (!id && !currentUser.canEdit) return;
   sheet.endEdit();
   if (pendingBefore) flushEdits();
-  const record = id ? findRecord(id) : Object.assign(defaultsFor(state,workspace.currentUser), { title: '' }, defaults);
+  const record = id ? findRecord(id) : { ...defaultsFor(state, currentUser.name), ...defaults, title: '', __creator: currentUser.name };
   if (!record) return;
   editingId = id;
   editingTableId = state.id;
   $('record-dialog-title').textContent = id ? '任务详情' : '添加任务';
-  $('record-error').textContent = ''; $('delete-record').hidden = !id;
+  $('record-error').textContent = '';
+  $('delete-record').hidden = !id || !currentUser.canEdit;
+  $('save-record').hidden = !currentUser.canEdit;
+  $('close-record').textContent = currentUser.canEdit ? '取消' : '关闭';
   const formFields = $('record-fields'); formFields.replaceChildren();
   for (const field of state.fields) {
     const label = document.createElement('label'); label.append(document.createTextNode(field.name));
@@ -985,7 +1023,7 @@ function openRecord(id, defaults = {}) {
     else if (field.id !== 'note') input.type = field.type === 'date' ? 'date' : ['number','progress','rating'].includes(field.type) ? 'number' : 'text';
     if (['number','progress','rating'].includes(field.type)) input.step = field.type==='rating'?'1':'any';
     const raw=valueOf(record,field); if(input.multiple)[...input.options].forEach(o=>o.selected=(raw||[]).includes(o.value));else input.value=raw;
-    input.disabled = !editable(field); input.required = field.id === 'title';
+    input.disabled = !currentUser.canEdit || !editable(field); input.required = field.id === 'title';
     label.append(input); formFields.append(label);
   }
   $('record-dialog').showModal();
@@ -1082,6 +1120,7 @@ $('new-field-form').onsubmit=event=>{
 };
 $('record-form').onsubmit = event => {
   event.preventDefault(); const form = event.currentTarget;
+  if (!currentUser.canEdit) return;
   try {
     const current = editingId ? findRecord(editingId) : null;
     if (state.id !== editingTableId || (editingId && !current)) throw new Error('记录已变化，请重新打开表单');
@@ -1091,14 +1130,13 @@ $('record-form').onsubmit = event => {
     if (!editingId && patch.status === '已完成' && !patch.completed && state.fields.some(f=>f.id==='completed'&&f.type==='date')) patch.completed = dateKey();
     const draft = { ...state, records: structuredClone(state.records) };
     const id = editingId || crypto.randomUUID();
-    if (!editingId) draft.records.push({ id,__creator:workspace.currentUser });
+    if (!editingId) draft.records.push({ id, __creator: currentUser.name });
     updateRecord(draft, id, patch);
-    commit(editingId ? '编辑记录' : '添加记录', () => { state.records = draft.records; });
-    $('record-dialog').close();
+    if (commit(editingId ? '编辑记录' : '添加记录', () => { state.records = draft.records; })) $('record-dialog').close();
   } catch (error) { $('record-error').textContent = error.message; }
 };
 $('delete-record').onclick = async () => {
-  if (!editingId) return;
+  if (!currentUser.canEdit || !editingId) return;
   if (!await askConfirm({title:'删除记录',message:'删除这条任务？可以通过撤销恢复。',confirmText:'删除',danger:true})) return;
   commit('删除记录', () => { state.records = state.records.filter(r => r.id !== editingId); }); $('record-dialog').close();
 };
@@ -1107,8 +1145,8 @@ function restoreChanges(changes) {
   workspace = applyChanges(workspace, changes); history.document = workspace;
   state = workspace.tables.find(t => t.id === workspace.activeTableId); render(); save();
 }
-function undo() { if (!collaboration?.ready) return; sheet.endEdit(); if (pendingBefore) flushEdits(); restoreChanges(history.takeUndo()); }
-function redo() { if (!collaboration?.ready) return; sheet.endEdit(); if (pendingBefore) flushEdits(); restoreChanges(history.takeRedo()); }
+function undo() { if (switchingUser || !currentUser.canEdit || !collaboration?.ready) return; sheet.endEdit(); if (pendingBefore) flushEdits(); restoreChanges(history.takeUndo()); }
+function redo() { if (switchingUser || !currentUser.canEdit || !collaboration?.ready) return; sheet.endEdit(); if (pendingBefore) flushEdits(); restoreChanges(history.takeRedo()); }
 $('undo-button').onclick = undo; $('redo-button').onclick = redo;
 // Move the real controls between desktop slots and mobile dialogs. Event handlers,
 // disabled states and the current filter/group labels stay on the same elements.
@@ -1142,6 +1180,7 @@ collapseButton.onclick = () => {
   // Animating height keeps the blocks in the DOM; make them unreachable for
   // keyboard and screen readers while they are collapsed.
   collapsibleBlocks.forEach(block => { block.inert = collapsed; });
+  syncWorkspaceAvailability();
   collapseButton.setAttribute('aria-expanded', String(!collapsed));
   collapseButton.setAttribute('aria-label', collapsed ? '展开顶部区域' : '收起顶部区域');
   collapseButton.title = collapsed ? '展开顶部区域' : '收起顶部区域';
@@ -1215,7 +1254,7 @@ $('row-menu-delete').onclick = async () => {
 $('ss').addEventListener('contextmenu', event => {
   event.preventDefault();
   event.stopPropagation();
-  if (view().type !== 'grid') { hideRowMenu(); return; }
+  if (!currentUser.canEdit || view().type !== 'grid') { hideRowMenu(); return; }
   const hit = hitCell(event);
   const item = hit ? provider.rows[hit.row] : null;
   if (!hit || item?.kind !== 'record') { hideRowMenu(); return; }
@@ -1231,7 +1270,13 @@ document.addEventListener('mousedown', event => {
 $('reset-button').onclick = () => $('reset-dialog').showModal();
 $('confirm-reset').onclick = () => {
   $('reset-dialog').close();
-  commit('恢复示例', () => { const fresh = createWorkspace(); Object.keys(workspace).forEach(key => delete workspace[key]); Object.assign(workspace, fresh); state=workspace.tables[0]; });
+  if (!commit('恢复示例', () => {
+    const fresh = createWorkspace();
+    fresh.currentUser = currentUser.name;
+    Object.keys(workspace).forEach(key => delete workspace[key]);
+    Object.assign(workspace, fresh);
+    state = workspace.tables[0];
+  })) return;
   history.clear(); render();
   showToast(`已恢复示例数据，共 ${state.records.length} 条任务`);
 };
@@ -1248,7 +1293,7 @@ $('intro-dialog').addEventListener('close', () => { introVideo.pause(); if (intr
 introVideo.addEventListener('error', () => { $('intro-fallback').hidden = false; });
 $('manage-table').onclick=()=>openManager('table');$('manage-view').onclick=()=>openManager('view');
 let manageKind='view';
-function openManager(kind){manageKind=kind;$('manage-title').textContent=kind==='view'?`管理视图：${view().name}`:`管理数据表：${state.name}`;$('manage-dialog').showModal();}
+function openManager(kind){if(!currentUser.canEdit)return;manageKind=kind;$('manage-title').textContent=kind==='view'?`管理视图：${view().name}`:`管理数据表：${state.name}`;$('manage-dialog').showModal();}
 $('rename-item').onclick=async()=>{const item=manageKind==='view'?view():state;$('manage-dialog').close();const name=await askText({title:manageKind==='view'?'重命名视图':'重命名数据表',value:item.name});if(name)commit('重命名',()=>item.name=name);};
 $('duplicate-item').onclick=()=>{if(manageKind==='view')commit('复制视图',()=>{const copy=structuredClone(view());copy.id=uid('view');copy.name=`${view().name} 副本`;state.views.splice(state.views.indexOf(view())+1,0,copy);state.activeView=copy.id;});else commit('复制数据表',()=>{const copy=structuredClone(state);copy.id=uid('table');copy.name=state.name+' 副本';copy.records=copy.records.map(r=>({...r,id:uid('record')}));workspace.tables.push(copy);workspace.activeTableId=copy.id;state=copy;});$('manage-dialog').close();};
 function getDeletableTable(tableId, viewId) {
@@ -1316,7 +1361,7 @@ $('ss').addEventListener('mousemove', event => {
     return;
   }
   let grab = false;
-  if (view().type === 'grid' && !sortRules(view()).length) {
+  if (currentUser.canEdit && view().type === 'grid' && !sortRules(view()).length) {
     const hit = hitCell(event);
     if (hit && hit.col === 0 && provider.rows[hit.row]?.kind === 'record') grab = true;
   }
@@ -1436,10 +1481,70 @@ function syncActiveRow() {
     }
   }
 }
-const room = new URLSearchParams(location.search).get('room') || 'multi-view-datamanager-v1';
-personalKey = `multi-view-personal:${room}`;
 let personal;
 try { personal = JSON.parse(localStorage.getItem(personalKey)); } catch (error) { console.warn('无法读取个人视图设置', error); }
+const userSelect = $('current-user');
+const presenceList = $('online-users');
+const workspaceAreas = document.querySelectorAll('.sidebar, .view-tabs-row, .toolbar, #spread-shell');
+let collaborationState = 'connecting';
+let onlineUserIds = [];
+
+function syncWorkspaceAvailability() {
+  const blocked = switchingUser || ['connecting', 'offline', 'error'].includes(collaborationState);
+  workspaceAreas.forEach(area => { area.inert = blocked; });
+  document.querySelector('.view-caption').inert = blocked || document.body.classList.contains('header-collapsed');
+  userSelect.disabled = switchingUser || collaborationState === 'connecting';
+}
+
+function renderOnlineUsers() {
+  const connected = ['ready', 'saving'].includes(collaborationState);
+  const online = new Set(connected ? [currentUser.id, ...onlineUserIds] : []);
+  const avatars = demoUsers.flatMap((user, index) => {
+    if (!online.has(user.id)) return [];
+    const avatar = document.createElement('b');
+    avatar.dataset.userId = user.id;
+    avatar.title = user.id === currentUser.id ? `${user.name}（你）` : user.name;
+    avatar.setAttribute('role', 'img');
+    avatar.setAttribute('aria-label', avatar.title);
+    avatar.style.setProperty('--member-color', personColors[index]);
+    avatar.textContent = user.name[0];
+    return [avatar];
+  });
+  presenceList.replaceChildren(...avatars);
+  presenceList.hidden = !avatars.length;
+}
+
+setOptions(userSelect, demoUsers.map(user => ({ id: user.id, name: `${user.name}（${user.canEdit ? '可编辑' : '只读'}）` })));
+userSelect.value = currentUser.id;
+userSelect.onchange = async () => {
+  const nextUser = findDemoUser(userSelect.value);
+  if (switchingUser || !nextUser || nextUser.id === currentUser.id) return;
+  if (sheet.isEditing() && !sheet.endEdit()) {
+    userSelect.value = currentUser.id;
+    return;
+  }
+  switchingUser = true;
+  syncWorkspaceAvailability();
+  try {
+    if (pendingBefore) flushEdits();
+    if (collaboration) await collaboration.whenIdle();
+    sessionStorage.setItem(demoUserKey, nextUser.id);
+    collaboration?.destroy();
+    location.reload();
+  } catch (error) {
+    switchingUser = false;
+    userSelect.value = currentUser.id;
+    syncWorkspaceAvailability();
+    showToast(error.message || '切换用户失败，请稍后重试', 'error');
+  }
+};
+syncWorkspaceAvailability();
+for (const id of ['manage-table', 'add-table', 'reset-button', 'add-view', 'add-button',
+  'fields-button', 'filter-button', 'sort-button', 'manage-view', 'calendar-date-select']) {
+  $(id).disabled = !currentUser.canEdit;
+}
+$('list-add-record').hidden = !currentUser.canEdit;
+
 function receiveShared({ own, rejected = false }) {
   if (!collaboration) return;
   if (pendingBefore) flushEdits();
@@ -1463,10 +1568,17 @@ function receiveShared({ own, rejected = false }) {
 }
 function collaborationStatus(status, error) {
   const labels = { connecting: '正在连接协同服务', saving: '正在同步', ready: '已连接协同服务', offline: '连接中断，正在重连', error: '协同异常，请刷新重试' };
+  const wasConnected = ['ready', 'saving'].includes(collaborationState);
+  collaborationState = status;
   $('storage-status').textContent = labels[status];
   $('storage-status').title = error?.message || `房间：${room}`;
   document.querySelector('.storage-dot').style.background = status === 'ready' ? '#46b481' : status === 'error' ? '#d76868' : '#d59a55';
-  document.querySelector('main')?.toggleAttribute('inert', ['connecting', 'offline', 'error'].includes(status));
+  const warning = $('workspace-warning');
+  const needsEditor = status === 'error' && error?.message?.includes(demoRoomNeedsEditorMessage);
+  warning.hidden = !needsEditor;
+  warning.textContent = needsEditor ? demoRoomNeedsEditorMessage : '';
+  syncWorkspaceAvailability();
+  if (wasConnected !== ['ready', 'saving'].includes(status)) renderOnlineUsers();
 }
 function attachDisplaySheet() {
   sheet = spread.getSheet(0);
@@ -1484,9 +1596,10 @@ function attachDisplaySheet() {
   sheet.bind(S.Events.EnterCell, syncActiveRow);
 }
 try {
-  collaboration = await connectWorkspace({ workbook: spread, room, seed: workspace,
-    beforeRemote() { if (dataRangeReady) { sheet.endEdit(); if (pendingBefore) flushEdits(); } }, onRemote: receiveShared, onStatus: collaborationStatus });
-  workspace = collaboration.materialize(personal || workspace);
+  collaboration = await connectWorkspace({ workbook: spread, room, seed: workspace, userId: currentUser.id,
+    beforeRemote() { if (dataRangeReady) { sheet.endEdit(); if (pendingBefore) flushEdits(); } }, onRemote: receiveShared, onStatus: collaborationStatus,
+    onPresence(userIds) { onlineUserIds = userIds; renderOnlineUsers(); } });
+  workspace = collaboration.materialize({ ...(personal || workspace), currentUser: currentUser.name });
   history.document = workspace; published = structuredClone(workspace);
   state = workspace.tables.find(t => t.id === workspace.activeTableId);
   attachDisplaySheet();

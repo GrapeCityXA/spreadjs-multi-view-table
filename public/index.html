@@ -131,8 +131,14 @@
           <h1>任务管理</h1><span class="title-tag">团队项目</span>
           <div class="header-spacer"></div><button id="intro-button" class="intro-button" type="button"><svg>
               <use href="#i-play" />
-            </svg>观看介绍</button><span class="avatar-stack"><b>林</b><b>周</b><b>黄</b><b>刘</b></span>
+            </svg>观看介绍</button>
+          <div class="collaboration-users">
+            <label class="current-user-label" for="current-user">当前用户</label>
+            <select id="current-user" disabled></select>
+            <span id="online-users" class="avatar-stack" role="group" aria-label="在线成员" aria-live="polite" hidden></span>
+          </div>
         </div>
+        <p id="workspace-warning" class="workspace-warning" role="alert" hidden></p>
       </header>
       <div class="view-tabs-row">
         <button id="mobile-tables" class="mobile-only icon-button" type="button" title="数据表" aria-label="打开数据表导航" aria-haspopup="dialog"><svg><use href="#i-table" /></svg></button>
@@ -332,8 +338,8 @@
       <div id="record-fields"></div>
       <p class="form-error" id="record-error" role="alert"></p>
       <div class="drawer-foot"><button type="button" id="delete-record" class="danger">删除记录</button><span
-          class="header-spacer"></span><button type="button" data-close>取消</button><button type="submit"
-          class="primary">保存</button></div>
+          class="header-spacer"></span><button type="button" id="close-record" data-close>取消</button><button type="submit"
+          id="save-record" class="primary">保存</button></div>
     </form>
   </dialog>
 
