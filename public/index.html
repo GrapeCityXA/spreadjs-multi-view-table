@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>多维表格</title>
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="stylesheet" href="./spread.css">
@@ -108,7 +108,8 @@
     </div>
   </header>
   <div class="app-body">
-    <aside class="sidebar">
+    <span id="sidebar-slot" hidden></span>
+    <aside class="sidebar" aria-label="数据表导航">
       <div class="workspace"><span class="workspace-logo"><i></i><i></i><i></i></span><span>多维表格<small>MULTI-VIEW
             TABLE</small></span></div>
       <div class="sidebar-section"><span class="sidebar-label">数据表</span><button id="manage-table" title="管理数据表"
@@ -134,20 +135,25 @@
         </div>
       </header>
       <div class="view-tabs-row">
+        <button id="mobile-tables" class="mobile-only icon-button" type="button" title="数据表" aria-label="打开数据表导航" aria-haspopup="dialog"><svg><use href="#i-table" /></svg></button>
         <div class="view-tabs" id="view-tabs" role="tablist" aria-label="任务视图"></div>
-        <button id="add-view" class="add-view-tab" type="button"><svg>
+        <div class="view-tab-actions">
+        <button id="add-view" class="add-view-tab" type="button" title="新增视图" aria-label="新增视图"><svg>
             <use href="#i-plus" />
           </svg><span>添加视图</span></button>
         <button id="collapse-header" class="icon-button view-tabs-toggle" type="button" title="收起顶部区域"
           aria-label="收起顶部区域" aria-expanded="true"><svg>
             <use href="#i-collapse" />
           </svg></button>
+        </div>
       </div>
       <div class="toolbar">
         <button id="add-button" class="primary"><svg>
             <use href="#i-plus" />
           </svg>添加记录</button>
         <span class="toolbar-divider"></span>
+        <span id="toolbar-tools-slot" hidden></span>
+        <div id="toolbar-tools" class="toolbar-tools">
         <button id="fields-button"><svg>
             <use href="#i-fields" />
           </svg>字段配置</button>
@@ -163,16 +169,19 @@
         <button id="manage-view" title="视图设置">视图设置</button>
         <span id="calendar-date-control" class="calendar-control" hidden><span class="period-label">排期依据</span><select
             id="calendar-date-select" title="选择日历按哪个日期排期" aria-label="日历排期依据"></select></span>
+        </div>
         <span class="header-spacer"></span>
         <label class="search-box"><svg>
             <use href="#i-search" />
           </svg><input id="search-input" type="search" placeholder="搜索记录" aria-label="搜索记录"></label>
+        <span id="history-slot" hidden></span>
         <button id="undo-button" class="icon-button" title="撤销 Ctrl+Z" aria-label="撤销"><svg>
             <use href="#i-undo" />
           </svg></button>
         <button id="redo-button" class="icon-button" title="重做 Ctrl+Shift+Z" aria-label="重做"><svg>
             <use href="#i-redo" />
           </svg></button>
+        <button id="mobile-more" class="mobile-only icon-button" type="button" title="更多操作" aria-label="更多操作" aria-haspopup="dialog"><svg><use href="#i-more" /></svg><span class="mobile-filter-dot" hidden></span></button>
       </div>
       <div class="view-caption"><span id="view-description">按重要紧急程度分组，安排任务优先级</span><span
           id="period-control"></span><span id="view-hint">双击编辑单元格 · 点击序号打开详情</span></div>
@@ -183,6 +192,16 @@
           class="header-spacer"></span><span id="footer-hint">所有视图共享同一份任务数据</span></footer>
     </main>
   </div>
+
+  <dialog id="mobile-tables-dialog" class="mobile-tables-dialog" aria-labelledby="mobile-tables-title">
+    <div class="mobile-panel-head"><h2 id="mobile-tables-title">数据表</h2><button class="icon-button" type="button" data-close aria-label="关闭数据表导航"><svg><use href="#i-close" /></svg></button></div>
+    <div id="mobile-sidebar-mount"></div>
+  </dialog>
+  <dialog id="mobile-tools-dialog" class="mobile-tools-dialog" aria-labelledby="mobile-tools-title">
+    <div class="mobile-panel-head"><h2 id="mobile-tools-title">更多操作</h2><button class="icon-button" type="button" data-close aria-label="关闭更多操作"><svg><use href="#i-close" /></svg></button></div>
+    <div id="mobile-tools-mount"></div>
+    <div id="mobile-history" class="mobile-history"></div>
+  </dialog>
 
   <dialog id="filter-dialog" class="tool-dialog">
     <form id="filter-form">

@@ -1,118 +1,114 @@
-# 多维表格任务管理 · 协同版
+# 多维表格协同任务管理
 
-多个浏览器可以同时编辑同一个工作区，使用表格、看板、日历、甘特和画册查看同一份记录。数据通过 SpreadJS 协同服务同步，并保存在服务端 SQLite 中；每位使用者可以停留在不同的数据表或视图。
+这个示例用一个 SpreadJS Workbook 管理任务、客户跟进和内容排期数据。表格、看板、日历、甘特和画册从同一组 DataManager 本地 JSON 数据生成，多个浏览器通过同一个 room 协同编辑。
 
-## 运行效果
-
-同一房间内，表格中的“协同方案评审与任务分配”也会出现在另一浏览器的看板中。以下为本地评估版实际运行截图，右下角会显示评估水印。
-
-![表格视图](docs/images/collaboration-grid.png)
-
-![另一浏览器中的看板视图](docs/images/collaboration-board.png)
-
-## 环境与启动
+## 运行环境
 
 - Node.js 22 或更高版本，推荐 24 LTS。
 - Chrome 或 Edge 的近期版本。
-- SpreadJS、TableSheet 和前后端协同组件统一使用 **19.2.3**；SQLite 驱动为 `sqlite3 6.0.1`，构建工具为 `esbuild 0.28.2`。
-- SpreadJS 脚本和样式由 npm 安装并打包。本地无法加载外部 Inter 字体时会使用系统字体，不影响表格操作。
+- SpreadJS、TableSheet 和协同组件使用 19.2.3；SQLite 驱动使用 `sqlite3 6.0.1`。
+- 页面依赖由 npm 安装并打包。浏览器需能访问项目运行所需的字体 CDN，字体不可用时会回退到系统字体。
 
-进入本项目目录后执行：
+## 启动
+
+在项目目录运行：
 
 ```sh
 npm ci
 npm start
 ```
 
-`npm start` 先构建，再启动包含静态资源、协同通信和 SQLite 的服务。浏览器打开：
+打开 [http://localhost:5188/?room=multi-view-datamanager-v1](http://localhost:5188/?room=multi-view-datamanager-v1)，再在另一浏览器打开相同地址。相同 `room` 加入同一协作文档，不同 `room` 使用独立工作区。首次打开新 room 时会创建三张示例数据表。
 
-```text
-http://localhost:5188/?room=team-demo
-```
+旧版协同 room 使用事务表格式，无法直接作为本版本的 DataManager 数据工作区。升级后请使用一个新的 room 名称。房间数据保存在服务端配置的 SQLite 文件中。
 
-在另一个浏览器窗口打开相同地址。相同 `room` 加入同一工作区；不同 `room` 相互独立。不指定时默认为 `multi-view-v1`。
+需要从局域网其他设备访问时，可配置 `HOST=0.0.0.0` 后启动服务，并允许客户端访问运行服务的主机和端口。停止服务按 `Ctrl+C`。
 
-初次进入新房间时会创建三张示例表：任务管理、客户跟进、内容排期。再次进入已有房间时读取服务端数据。旧版保存在浏览器中的业务数据不会自动导入或覆盖协同房间。
-
-停止服务使用 `Ctrl+C`。修改源码后重新运行 `npm start`，再刷新页面。也可以分别运行：
+开发或预览构建产物时可运行：
 
 ```sh
 npm run build
 npm run preview
 ```
 
-协同版需要 Node.js 服务，不能只把 `dist/` 放到普通静态服务器上运行。
+协同功能需要 Node.js 服务，不能只把 `dist/` 部署为静态文件。
 
-## 操作方法
+## 操作
 
-1. 在左侧选择数据表，在上方选择视图；两位使用者可以选择不同视图。
-2. 表格中双击单元格编辑，或点击“添加记录”填写表单。可粘贴多格内容；Delete 可以清空允许为空的字段。必填标题、计算字段和创建人不能清空。
-3. 看板中拖动卡片可以改变状态或人员；日历中拖动记录可以改期；甘特中拖动任务条或两端可以调整日期。其他浏览器会看到更新。
-4. “字段配置”支持字段增删、类型、选项、显隐和顺序；“筛选”“分组”“排序”配置保存到对应视图。
-5. “视图设置”支持重命名、复制、删除视图；左侧数据表入口支持新建、重命名、复制和删除表。至少保留一张表，每张表至少保留一个视图。
-6. 使用“撤销”“重做”或相应快捷键恢复自己的操作。收到远端更新后，会清空本机撤销记录，避免覆盖其他成员的修改。
+1. 选择任务管理、客户跟进或内容排期，再选择表格、看板、日历、甘特或画册视图。
+2. 在表格中编辑单元格或粘贴多格内容，也可以通过“添加记录”填写表单。
+3. 拖动看板卡片修改分组字段；在日历中拖动记录修改日期；在甘特中拖动任务条调整日期。
+4. 使用字段配置、筛选、分组、排序和视图设置管理业务结构。新增、复制和删除数据表也会进入协同工作区。
+5. 使用撤销和重做恢复本机最近的编辑。收到其他成员的远端修改后，本机撤销栈会清空。
 
-左下角显示连接状态。修改后等待“正在同步”变回“已连接协同服务”，表示已收到服务端提交确认，再关闭页面。断线期间停止编辑，恢复连接后自动接收遗漏的数据。
+连接状态显示在页面左下角。等待“正在同步”变回“已连接协同服务”后，修改已收到服务端确认。
 
-“恢复示例”会替换**整个房间**的表、记录、字段和视图，所有成员都会收到修改；请留意确认框。
+窗口宽度不超过 1000px 时使用紧凑布局。视图标签可横向滑动，字段配置、筛选、分组、排序、视图设置及撤销／重做位于“更多操作”面板中。日期字段在窄屏下可输入或选择有效日期。
 
-## 同步范围
+以下为 390 × 844 浏览器视口中的页面效果：
 
-| 内容 | 行为 |
+| 表格视图 | 更多操作 |
 | --- | --- |
-| 记录字段、记录增删与顺序 | 房间内共享 |
-| 看板分组值、日历日期、甘特起止时间 | 作为记录修改共享 |
-| 字段定义、数据表定义、视图定义 | 房间内共享 |
-| 视图的筛选、分组、排序、字段显隐与顺序 | 房间内共享 |
-| 当前选中的数据表与视图、临时搜索、日历月份、甘特时间窗口、分组折叠 | 本浏览器独立保存 |
-| 滚动位置、选区 | 本浏览器独立，不广播光标 |
+| ![移动端表格](docs/images/mobile-grid.jpg) | ![移动端更多操作](docs/images/mobile-tools.jpg) |
 
-不同字段的并发修改合并保留。同一字段的并发修改按逻辑时钟及事务 ID 确定一致结果；多人同时编辑同一字段时，请以同步后的内容为准。多选值、筛选条件等对象或数组作为整个字段更新。
+| 单列看板（390 × 844） | 双列看板（700 × 480） |
+| --- | --- |
+| ![单列看板](docs/images/mobile-board-single.jpg) | ![双列看板](docs/images/mobile-board-double.jpg) |
 
-收到其他成员的更新时，已打开的详情或配置表单会关闭并提示重新打开，未保存的表单内容不会提交。单元格中正在编辑的内容会先结束编辑，再应用远端更新。
+## Workbook 与 DataManager
 
-## 数据保存与配置
+页面只有一个协同 Workbook。可见 Worksheet 通过 DataRange Provider 绘制五种业务视图；同一 Workbook 的 DataManager 保存业务数据。用于 DataManager 行操作的 TableSheet 位于这个 Workbook 中，页面隐藏工作表标签，因此用户看到的是多视图页面。
 
-默认数据库位于 `data/collaboration.db`。服务重启后保留房间数据。停止服务后备份整个 `data/` 目录；运行时可能存在 SQLite 的 `-wal`、`-shm` 文件。
+DataManager 采用本地 JSON 数据。`businessMetadata` 表保存成员、数据表、字段和视图属性；每张逻辑业务表对应一个 `businessRecords_<tableId>` 表保存记录属性。每个属性单独占一行，列结构为 `id` 和 `payload`。`id` 是稳定业务属性路径，例如 `['record', 'tableId', 'recordId', 'title']` 的 JSON 字符串；`payload` 是包含属性值或删除标记的 JSON。多选数组、筛选配置等对象作为一个属性整体写入。
 
-可通过环境变量调整配置：
+同一记录的不同字段落在不同 DataManager 行，减少并发编辑不同字段时对同一行造成的冲突。每个数据源使用 `CellBindingSource(view)`，通过 `activeRecordIndex()` 定位属性行、`getValue()` 读取 `id` 和 `payload`、`setValue()` 更新已有行的 `payload`。新增属性行使用 TableSheet 的 `addRow()`，有待保存的新增行时调用 `saveRow()`。删除的属性保留删除标记，避免并发编辑让已删除的记录重新出现。删除大量记录或数据表会使删除标记和协同快照逐步增长。
 
-| 变量 | 默认值／用途 |
+本地 DataManager JSON 数据可通过 SpreadJS 协同同步。远程 URL、函数处理器及 CSV/XML 数据源的数据集更新不在此同步模式内。此模式不提供在线成员光标或选区状态。
+
+## SQLite 读取与写入
+
+默认数据库文件为 `data/collaboration.db`。数据库不是按任务、客户或内容创建的业务 SQL 表；SpreadJS 协同服务使用 `js-collaboration-ot-sqlite` 保存协同文档。
+
+| SQLite 表 | 保存内容 |
+| --- | --- |
+| `documents` | room 对应的文档 ID、协同类型、当前版本和快照版本等元数据。 |
+| `operations` | 文档版本对应的序列化协同操作。DataManager 行的新增和属性值修改会形成 SpreadJS collaboration changeset，再由 OT 服务写入此表。 |
+| `snapshot_fragments` | 协同文档快照片段。快照内包含 Workbook、DataManager 表结构及 `businessMetadata` 和 `businessRecords_*` 的本地 JSON 数据。 |
+
+客户端打开页面后，协同服务从 SQLite 读取 room 对应的文档快照和快照之后的操作。客户端通过 `Workbook.collaboration.fromSnapshot()` 恢复 DataManager，再通过 `CellBindingSource(view).getValue()` 读取属性行。DataRange Provider 使用这些数据构造当前业务视图。
+
+编辑时，页面先计算业务属性的变化。已有行通过 `CellBindingSource(view).setValue('payload', ...)` 写入更新，属性行的 `id` 保持稳定。新属性通过 TableSheet 写入。工作簿协同插件生成 DataManager changeset，客户端通过 `SharedDoc.submitOp()` 提交给服务端。SQLite 的 `operations` 记录这些增量操作，`snapshot_fragments` 保存恢复工作簿及其 DataManager 所需的快照。其他客户端收到 changeset 后更新自己的 DataManager 并重新生成视图。
+
+因此，SQLite 文件中可直接看到的是 OT 文档元数据、操作和快照片段；业务值编码在 Workbook 快照或操作内容中，不会以 `tasks`、`customers`、`content` 这类独立 SQL 表保存。停止服务后备份整个 `data/` 目录；SQLite WAL 模式运行时也可能出现 `-wal` 和 `-shm` 文件。
+
+环境变量可调整服务配置：
+
+| 变量 | 默认值或用途 |
 | --- | --- |
 | `PORT` | `5188` |
-| `HOST` | `127.0.0.1`；需要局域网访问时自行配置监听地址 |
-| `DATABASE_PATH` | `data/collaboration.db`，相对项目启动目录 |
-| `SPREADJS_LICENSE` | 包含协同组件的 SpreadJS 部署授权 |
-| `SPREADJS_SERVER_LICENSE` | 与机器匹配的协同服务器授权 |
+| `HOST` | `127.0.0.1` |
+| `DATABASE_PATH` | `data/collaboration.db`，相对于启动目录 |
+| `SPREADJS_LICENSE` | SpreadJS 客户端授权 |
+| `SPREADJS_SERVER_LICENSE` | 与部署机器匹配的协同服务端授权 |
 
-也可复制 `.env.example` 为 `.env`，填写本机配置后运行：
+可复制 `.env.example` 为 `.env`，填写授权后运行：
 
 ```sh
 npm run build
 node --env-file=.env server.js
 ```
 
-`npm start` 不自动读取 `.env`。未配置授权时可在 localhost 评估，页面有水印；非本地部署需要匹配的客户端和协同服务器授权。许可证不写入源码或提交到仓库。
+`npm start` 不会自动读取 `.env`。许可证密钥不得提交到仓库。未配置授权时可在 localhost 评估，页面会显示评估水印。
 
-## 代码入口与实现
+## 主要源码
 
 | 文件 | 用途 |
 | --- | --- |
-| `public/app.js` | 页面、DataRange Provider、五种视图、业务操作与刷新 |
-| `public/model.js` | 示例数据、字段校验、日期联动及视图投影 |
-| `public/shared-model.js` | 按稳定 ID 生成差量、合并事务、操作撤销 |
-| `public/collaboration.js` | 共享工作簿、DataManager、OT 文档及串行刷新 |
-| `server.js` | 协同服务与 SQLite 初始化 |
-| `scripts/build.js` | 将页面和依赖构建到 `dist/` |
+| `public/app.js` | DataRange Provider、五种视图、业务操作及页面状态。 |
+| `public/model.js` | 示例数据、字段校验、视图投影和业务规则。 |
+| `public/shared-model.js` | 业务属性差异、工作区恢复和撤销操作。 |
+| `public/collaboration.js` | 单 Workbook 的 DataManager 属性表、CellBindingSource、协同 OT 文档和远端刷新。 |
+| `server.js` | 协同服务启动、SQLite 表初始化和 `SqliteDb` 存储适配。 |
+| `scripts/build.js` | 构建页面与 SpreadJS 依赖到 `dist/`。 |
 
-显示工作簿仍使用普通 Worksheet 和 DataRange。独立的内部工作簿使用 DataManager 保存差量事务，利用 TableSheet 行 API 写入、`CellBindingSource(view)` 读取，不把内部数据表显示在页面上。事务以记录、字段、视图的稳定 ID 定位，避免使用不同视图中的行号同步。
-
-关键 API 包括 `dataManager().addTable()`、`table.addView()`、`view.fetch(true)`、`CellBindingSource`、`TableSheet.addRow()`、`SharedDoc.subscribe()` / `submitOp()`，以及工作簿协同的 `toSnapshot()` / `fromSnapshot()` / `applyChangeSet()`。远端操作应用后串行刷新数据视图，再重建当前 DataRange 投影。
-
-## 验证范围与限制
-
-已在本地 Chrome 的两个独立浏览器上下文中验证：新房间同时加入、双向字段修改、连续修改、同字段和不同字段并发修改、并发新增、记录增删与撤销重做、真实剪贴板多行粘贴、Delete 清空、跨视图同步、看板／日历／甘特拖动、字段及视图／数据表新建、断线重连、刷新和服务重启恢复。验证使用 SQLite 持久化。
-
-这是本地协同演示，不包含登录、业务权限、远端业务数据库、附件上传或跨视图光标映射。右上角头像为原有示例成员，不表示真实在线用户。差量事务会持续保留，尚未实现历史压缩，不适合作为长期高频、大数据量运行的性能结论。
-
-项目仓库：[GrapeCityXA/spreadjs-multi-view-table](https://github.com/GrapeCityXA/spreadjs-multi-view-table)。
+已确认的 GitHub 仓库为 [GrapeCityXA/spreadjs-multi-view-table](https://github.com/GrapeCityXA/spreadjs-multi-view-table)。

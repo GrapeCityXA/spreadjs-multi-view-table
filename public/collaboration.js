@@ -4,123 +4,334 @@ import '@grapecity-software/spread-sheets-collaboration-addon';
 import { Client } from '@grapecity-software/js-collaboration-client';
 import * as OT from '@grapecity-software/js-collaboration-ot-client';
 import { type } from '@grapecity-software/spread-sheets-collaboration-client';
-import { difference, replay } from './shared-model.js';
+import { replay, sharedProperties } from './shared-model.js';
 
 export { GC };
-const tableName = 'workspaceChanges', viewName = 'workspaceChangesView';
-const columns = ['id', 'clock', 'changes'];
+
+const metadataTableName = 'businessMetadata';
+const metadataViewName = 'businessMetadataView';
+const metadataSheetName = '__business_metadata__';
+const recordTablePrefix = 'businessRecords_';
+const recordViewName = 'businessRecordPropertiesView';
+const dataColumns = ['id', 'payload'];
+
 OT.TypesManager.register(type);
 
-// The shared workbook never renders the user's grid/board/calendar layout.
-// Each transaction contains only changed business properties. Keeping its
-// changes together also prevents remote views from rendering half a paste.
-export async function connectWorkspace({ room, seed, beforeRemote, onRemote, onStatus }) {
-  const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;height:400px;visibility:hidden';
-  host.setAttribute('aria-hidden', 'true'); document.body.append(host);
-  const workbook = new GC.Spread.Sheets.Workbook(host);
+function recordTableName(tableId) {
+  return recordTablePrefix + tableId;
+}
+
+function recordSheetName(tableId) {
+  const safeId = String(tableId).replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
+  return `__data_${safeId}`;
+}
+
+function encodeProperty(value, deleted = false) {
+  return JSON.stringify(deleted ? { deleted: true } : { deleted: false, value });
+}
+
+function decodeProperty(payload) {
+  const parsed = JSON.parse(payload);
+  if (parsed && typeof parsed === 'object' && 'deleted' in parsed) return parsed;
+  return { deleted: false, value: parsed };
+}
+
+function rowsForProperties(properties) {
+  return properties.map(([id, value]) => ({ id, payload: encodeProperty(value) }));
+}
+
+function propertyKind(key) {
+  return JSON.parse(key)[0];
+}
+
+export async function connectWorkspace({ workbook, room, seed, beforeRemote, onRemote, onStatus }) {
   const connection = new Client().connect(room);
   const doc = new OT.SharedDoc(connection);
-  let view, source, writer, clock = 0, failure = null, queue = Promise.resolve();
-  let transactions = [];
-  const pending = new Map();
-  let acknowledgements = [];
+  const recordStores = new Map();
+  let metadataStore;
+  let properties = new Map();
+  let failure = null;
   let initialized = false;
-  const actor = crypto.randomUUID();
-  const status = () => onStatus(failure ? 'error' : !initialized ? 'connecting' : !connection.connected ? 'offline' : pending.size ? 'saving' : 'ready', failure);
-  const fail = error => { failure = error; console.error('协同失败', error); status(); };
+  let readyForRemoteOps = false;
+  let queue = Promise.resolve();
+  const pending = new Set();
+  const acknowledgements = [];
+  const bufferedRemoteOps = [];
+
+  const status = () => onStatus(
+    failure ? 'error' : !initialized ? 'connecting' : !connection.connected ? 'offline' : pending.size ? 'saving' : 'ready',
+    failure
+  );
+  const fail = error => {
+    failure = error;
+    console.error('协同失败', error);
+    status();
+  };
+  const enqueue = action => {
+    queue = queue.then(() => {
+      if (!failure) return action();
+    }).catch(fail);
+    return queue;
+  };
+
   connection.on('connect', status);
   connection.on('disconnect', status);
   connection.on('reconnect', status);
+  doc.on('error', fail);
 
-  async function attach() {
+  async function attachStore(tableName, viewName, sheetName) {
     const table = workbook.dataManager().tables[tableName];
-    if (!table) throw new Error('房间数据格式不匹配，请使用新的 room。');
-    view = table.views[viewName];
+    if (!table) return null;
+    const view = table.views[viewName] || table.addView(viewName, dataColumns);
     await view.fetch(true);
-    source = new GC.Spread.Sheets.Bindings.CellBindingSource(view);
-    writer = workbook.getSheetTab('共享数据');
+    let writer = workbook.getSheetTab(sheetName);
+    if (!writer) {
+      writer = workbook.addSheetTab(workbook.getSheetTabCount(), sheetName, GC.Spread.Sheets.SheetType.tableSheet);
+    }
+    writer.setDataView(view);
+    workbook.setActiveSheetTab(0);
+    return { table, view, source: new GC.Spread.Sheets.Bindings.CellBindingSource(view), writer };
   }
-  async function read() {
-    await view.fetch(true);
-    transactions = [];
-    for (let row = 0; row < view.length(); row++) {
-      source.activeRecordIndex(row);
-      const transaction = Object.fromEntries(columns.map(column => [column, source.getValue(column)]));
-      clock = Math.max(clock, Number(transaction.clock));
-      transactions.push(transaction);
+
+  async function attachDataManager() {
+    metadataStore = await attachStore(metadataTableName, metadataViewName, metadataSheetName);
+    if (!metadataStore) throw new Error('协同文档与当前 DataManager 数据格式不匹配，请使用新的 room。');
+
+    recordStores.clear();
+    const tableNames = Object.keys(workbook.dataManager().tables)
+      .filter(name => name.startsWith(recordTablePrefix))
+      .sort();
+    for (const tableName of tableNames) {
+      const tableId = tableName.slice(recordTablePrefix.length);
+      const store = await attachStore(tableName, recordViewName, recordSheetName(tableId));
+      if (store) recordStores.set(tableId, store);
     }
   }
-  function enqueue(action) {
-    queue = queue.then(action).catch(fail);
-    return queue;
+
+  async function createStore(tableName, viewName, sheetName, rows) {
+    const table = workbook.dataManager().addTable(tableName, {
+      data: rows,
+      schema: { columns: { id: { dataType: 'string', isPrimaryKey: true }, payload: { dataType: 'string' } } }
+    });
+    const view = table.addView(viewName, dataColumns);
+    await view.fetch();
+    const writer = workbook.addSheetTab(workbook.getSheetTabCount(), sheetName, GC.Spread.Sheets.SheetType.tableSheet);
+    writer.setDataView(view);
+    workbook.setActiveSheetTab(0);
+    return { table, view, source: new GC.Spread.Sheets.Bindings.CellBindingSource(view), writer };
   }
+
+  async function ensureRecordStore(tableId) {
+    if (recordStores.has(tableId)) return recordStores.get(tableId);
+    const store = await attachStore(recordTableName(tableId), recordViewName, recordSheetName(tableId));
+    if (store) {
+      recordStores.set(tableId, store);
+      return store;
+    }
+    const created = await createStore(recordTableName(tableId), recordViewName, recordSheetName(tableId), []);
+    recordStores.set(tableId, created);
+    return created;
+  }
+
+  async function readStore(store, destination) {
+    for (let index = 0; index < store.view.length(); index++) {
+      store.source.activeRecordIndex(index);
+      const id = store.source.getValue('id');
+      const payload = store.source.getValue('payload');
+      if (typeof id === 'string' && typeof payload === 'string') destination.set(id, payload);
+    }
+  }
+
+  function findRowIndex(store, id) {
+    for (let index = 0; index < store.view.length(); index++) {
+      store.source.activeRecordIndex(index);
+      if (store.source.getValue('id') === id) return index;
+    }
+    return -1;
+  }
+
+  async function readProperties() {
+    const next = new Map();
+    await readStore(metadataStore, next);
+    for (const store of recordStores.values()) await readStore(store, next);
+    properties = next;
+  }
+
+  function materialize(personal) {
+    const changes = [...properties].map(([key, payload]) => {
+      const property = decodeProperty(payload);
+      return { key, after: property.value, removeAfter: property.deleted };
+    });
+    return replay([{ id: 'business-data', clock: 0, changes: JSON.stringify(changes) }], personal);
+  }
+
+  function storeForProperty(key) {
+    const path = JSON.parse(key);
+    return path[0] === 'record' ? recordStores.get(path[1]) : metadataStore;
+  }
+
+  async function applyPropertyChanges(changes) {
+    const newTableIds = changes
+      .filter(change => {
+        const path = JSON.parse(change.key);
+        return path[0] === 'table' && path[2] === 'id' && !change.removeAfter;
+      })
+      .map(change => JSON.parse(change.key)[1]);
+
+    workbook.collaboration.startBatchOp();
+    try {
+      for (const tableId of newTableIds) await ensureRecordStore(tableId);
+
+      const grouped = new Map();
+      for (const change of changes) {
+        const store = storeForProperty(change.key);
+        if (!store) throw new Error('缺少业务表的 DataManager 数据源。');
+        if (!grouped.has(store)) grouped.set(store, []);
+        grouped.get(store).push(change);
+      }
+
+      for (const [store, storeChanges] of grouped) {
+        await store.view.fetch(true);
+        const indexes = new Map();
+        for (let index = 0; index < store.view.length(); index++) {
+          store.source.activeRecordIndex(index);
+          indexes.set(store.source.getValue('id'), index);
+        }
+
+        for (const change of storeChanges) {
+          const payload = encodeProperty(change.after, change.removeAfter);
+          const index = indexes.get(change.key);
+          if (index === undefined) {
+            await store.writer.addRow({ id: change.key, payload });
+            const inserted = store.writer.getChanges().find(item => item.type === 'insert' && item.dataItem?.id === change.key);
+            if (inserted) await store.writer.saveRow(inserted.index);
+            let savedIndex = findRowIndex(store, change.key);
+            if (savedIndex < 0) {
+              await store.view.fetch(true);
+              savedIndex = findRowIndex(store, change.key);
+            }
+            if (savedIndex < 0) throw new Error('DataManager 新增属性行后未能从本地数据表读回。');
+            store.source.activeRecordIndex(savedIndex);
+            if (store.source.getValue('payload') !== payload) {
+              throw new Error('DataManager 新增属性行后未能从本地数据表读回。');
+            }
+            indexes.set(change.key, savedIndex);
+          } else {
+            store.source.activeRecordIndex(index);
+            store.source.setValue('payload', payload);
+          }
+        }
+      }
+    } finally {
+      workbook.collaboration.endBatchOp();
+    }
+  }
+
+  async function applyRemoteOperation(changeSet, notify = true) {
+    beforeRemote();
+    workbook.collaboration.applyChangeSet(changeSet);
+    await attachDataManager();
+    await readProperties();
+    if (notify) onRemote(false);
+    status();
+  }
+
+  doc.on('op', (changeSet, origin) => {
+    if (origin === connection.id) return;
+    if (!readyForRemoteOps) {
+      bufferedRemoteOps.push(changeSet);
+      return;
+    }
+    enqueue(() => applyRemoteOperation(changeSet));
+  });
+
   try {
     onStatus('connecting');
+    workbook.collaboration.registerCollaborationType(type);
     await doc.fetch();
+    const existingDocument = Boolean(doc.type);
     if (!doc.type) {
-      const changes = difference({ members: [], tables: [] }, seed);
-      const table = workbook.dataManager().addTable(tableName, {
-        data: [{ id: 'initial', clock: 0, changes: JSON.stringify(changes) }]
-      });
-      view = table.addView(viewName, columns); await view.fetch();
-      writer = workbook.addSheetTab(0, '共享数据', GC.Spread.Sheets.SheetType.tableSheet);
-      writer.setDataView(view);
-      try { await doc.create(workbook.collaboration.toSnapshot(), type.uri, {}); }
-      catch (error) {
+      const initial = [...sharedProperties(seed)];
+      const metadata = initial.filter(([key]) => propertyKind(key) !== 'record');
+      const recordsByTable = new Map();
+      for (const property of initial.filter(([key]) => propertyKind(key) === 'record')) {
+        const tableId = JSON.parse(property[0])[1];
+        if (!recordsByTable.has(tableId)) recordsByTable.set(tableId, []);
+        recordsByTable.get(tableId).push(property);
+      }
+
+      metadataStore = await createStore(metadataTableName, metadataViewName, metadataSheetName, rowsForProperties(metadata));
+      for (const businessTable of seed.tables) {
+        const rows = rowsForProperties(recordsByTable.get(businessTable.id) || []);
+        recordStores.set(businessTable.id, await createStore(
+          recordTableName(businessTable.id), recordViewName, recordSheetName(businessTable.id), rows
+        ));
+      }
+      workbook.setActiveSheetTab(0);
+      try {
+        await doc.create(workbook.collaboration.toSnapshot(), type.uri, {});
+      } catch (error) {
         if (error.code !== Number(OT.OTError.CODES.ERR_DOC_ALREADY_CREATED)) throw error;
-        // A losing create request retains pending state in SharedDoc. Start a
-        // fresh session against the room that the other participant created.
-        connection.close(); doc.destroy(); workbook.destroy(); host.remove();
-        return connectWorkspace({ room, seed, beforeRemote, onRemote, onStatus });
+        connection.close();
+        doc.destroy();
+        location.reload();
+        throw new Error('房间正在由其他成员创建，请刷新页面后重试。');
       }
     }
-    workbook.collaboration.registerCollaborationType(type);
+
+    if (existingDocument && !JSON.stringify(doc.data).includes(metadataTableName)) {
+      throw new Error('此 room 使用旧版协同数据格式，请更换 room 名称以创建 DataManager 业务数据工作区。');
+    }
+
     await doc.subscribe();
     workbook.collaboration.fromSnapshot(doc.data);
+    await attachDataManager();
+    await readProperties();
+    readyForRemoteOps = true;
+    for (const changeSet of bufferedRemoteOps.splice(0)) enqueue(() => applyRemoteOperation(changeSet, false));
+    await queue;
+
     workbook.collaboration.onChangeSet(changeSet => {
-      const acknowledgement = doc.submitOp(changeSet, { source: connection.id });
+      const dataOps = changeSet.ops.filter(operation => operation.module === 'dataManager');
+      if (!dataOps.length) return;
+      const acknowledgement = doc.submitOp({ ...changeSet, ops: dataOps }, { source: connection.id });
       acknowledgements.push(acknowledgement);
       acknowledgement.catch(fail);
     });
-    doc.on('error', fail);
-    await attach(); await read();
-    doc.on('op', (changeSet, origin) => {
-      if (origin === connection.id) return;
-      beforeRemote();
-      try { workbook.collaboration.applyChangeSet(changeSet); }
-      catch (error) { fail(error); return; }
-      enqueue(async () => { await read(); onRemote(false); status(); });
-    });
+
     initialized = true;
     status();
-  } catch (error) { connection.close(); workbook.destroy(); host.remove(); throw error; }
+  } catch (error) {
+    connection.close();
+    doc.destroy();
+    throw error;
+  }
 
   return {
-    workbook, doc, connection,
+    doc,
+    connection,
     get failed() { return failure; },
-    get ready() { return connection.connected && !failure; },
+    get ready() { return initialized && connection.connected && !failure; },
     get queue() { return queue; },
-    materialize(personal) {
-      const combined = new Map(transactions.map(transaction => [transaction.id, transaction]));
-      for (const [id, transaction] of pending) combined.set(id, transaction);
-      return replay([...combined.values()], personal);
-    },
+    materialize,
     submit(changes) {
       if (!changes.length) return queue;
       if (!connection.connected || failure) throw new Error('协同连接不可用，恢复连接后再编辑。');
-      onStatus('saving');
-      const transaction = { id: `${actor}:${crypto.randomUUID()}`, clock: ++clock, changes: JSON.stringify(changes) };
-      pending.set(transaction.id, transaction);
+      const id = crypto.randomUUID();
+      pending.add(id);
+      status();
       return enqueue(async () => {
-        await writer.addRow(transaction);
+        await applyPropertyChanges(changes);
         await Promise.all(acknowledgements.splice(0));
-        await read();
-        pending.delete(transaction.id);
+        await readProperties();
+        pending.delete(id);
         onRemote(true);
         status();
       });
     },
-    destroy() { connection.close(); doc.destroy(); workbook.destroy(); host.remove(); }
+    destroy() {
+      connection.close();
+      doc.destroy();
+    }
   };
 }

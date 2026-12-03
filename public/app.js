@@ -9,6 +9,7 @@ const runtimeConfig = await fetch('/runtime-config').then(response => {
 if (runtimeConfig.licenseKey) GC.Spread.Sheets.LicenseKey = runtimeConfig.licenseKey;
 const S = GC.Spread.Sheets;
 const $ = id => document.getElementById(id);
+const mobileLayout = window.matchMedia('(max-width: 1000px)');
 const FONT_STACK = 'Inter, "Microsoft YaHei", "微软雅黑", -apple-system, BlinkMacSystemFont, "Noto Sans", "Liberation Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif';
 const sansFont = (size, weight = '') => (weight ? weight + ' ' : '') + size + ' ' + FONT_STACK;
 let workspace = createWorkspace();
@@ -28,6 +29,7 @@ let dragFieldId = null;
 let dragDropIndex = -1;
 let rowDropIndex = -1;
 let rowDropAfter = false;
+let layoutPending = false;
 
 const palette = {
   '待开始': ['#f2eef4', '#7a6b80'], '进行中': ['#f8ebf3', '#941966'], '已完成': ['#e6f5ec', '#319461'], '已暂停': ['#edf0f4', '#8b94a4'],
@@ -51,20 +53,23 @@ const spread = new S.Workbook($('ss'), {
   allowUndo: false, allowContextMenu: false, showHorizontalScrollbar: true, showVerticalScrollbar: true,
   scrollbarShowMax: false
 });
-const sheet = spread.getActiveSheet();
+let sheet = spread.getActiveSheet();
 // 像素滚动：所有视图共用同一个 Workbook，每次滚动 10 像素。
 spread.options.scrollByPixel = true;
 spread.options.scrollPixel = 10;
-sheet.name('任务');
-sheet.options.rowHeaderVisible = false;
-sheet.options.colHeaderVisible = false;
-sheet.options.gridline = { showVerticalGridline: false, showHorizontalGridline: false };
-sheet.options.isProtected = true;
-sheet.options.selectionBorderColor = '#941966';
-sheet.options.selectionBackColor = 'rgba(148, 25, 102, 0.06)';
-sheet.options.frozenlineColor = '#e4e9f1';
-sheet.defaults.rowHeight = 38;
-sheet.setDefaultStyle(Object.assign(new S.Style(), { font: sansFont('12px'), foreColor: '#414b60', backColor: '#ffffff', locked: true, vAlign: S.VerticalAlign.center }));
+function configureSheet() {
+  sheet.name('任务');
+  sheet.options.rowHeaderVisible = false;
+  sheet.options.colHeaderVisible = false;
+  sheet.options.gridline = { showVerticalGridline: false, showHorizontalGridline: false };
+  sheet.options.isProtected = true;
+  sheet.options.selectionBorderColor = '#941966';
+  sheet.options.selectionBackColor = 'rgba(148, 25, 102, 0.06)';
+  sheet.options.frozenlineColor = '#e4e9f1';
+  sheet.defaults.rowHeight = 38;
+  sheet.setDefaultStyle(Object.assign(new S.Style(), { font: sansFont('12px'), foreColor: '#414b60', backColor: '#ffffff', locked: true, vAlign: S.VerticalAlign.center }));
+}
+configureSheet();
 
 function clippedText(ctx, text, x, y, maxWidth) {
   let result = String(text ?? '');
@@ -281,7 +286,7 @@ class FieldCell extends S.CellTypes.Base {
       (this.field.options||[]).forEach(value => input.add(new Option(value, value)));
     } else if (this.field.type === 'multiselect') { input.multiple=true; (this.field.options||[]).forEach(value => input.add(new Option(value,value))); }
     else input.type = this.field.type === 'date' ? 'date' : ['number','progress','rating'].includes(this.field.type) ? 'number' : 'text';
-    Object.assign(input.style, { width: '100%', height: '100%', border: '0', outline: 'none', padding: '0 9px', font: sansFont('12px'), background: 'white', color: '#34415d', boxSizing: 'border-box' });
+    Object.assign(input.style, { width: '100%', height: '100%', minWidth: '0', border: '0', outline: 'none', padding: '0 9px', font: sansFont(mobileLayout.matches ? '16px' : '12px'), background: 'white', color: '#34415d', boxSizing: 'border-box' });
     if (input.type === 'number') { input.step = this.field.type === 'rating' ? '1' : 'any'; if(this.field.type==='progress'){input.min='0';input.max='100';} if(this.field.type==='rating'){input.min='0';input.max='5';} }
     root.append(input);
     return root;
@@ -495,7 +500,12 @@ class TaskDataProvider {
     } else {
       style.borderBottom = new S.LineBorder('#edf0f5', S.LineStyle.thin);
       if (item?.kind === 'record') {
-        if (field) { style.cellType = this.cells.get(field.id); style.locked = !editable(field); }
+        if (field) {
+          style.cellType = this.cells.get(field.id); style.locked = !editable(field);
+          // Business dates are ISO strings. Automatic date parsing would pass an
+          // /OADate(...)/ marker to the provider instead of the editor's value.
+          if (field.type === 'date') style.formatter = '@';
+        }
         if (col === 0) { style.cellType = this.indexCell; style.hAlign = S.HorizontalAlign.center; style.foreColor = '#a4adbd'; }
         if (row === rowDropIndex) {
           if (rowDropAfter) style.borderBottom = new S.LineBorder('#941966', S.LineStyle.medium);
@@ -528,7 +538,7 @@ class TaskDataProvider {
       pendingBefore ||= history.snapshot();
       updateRecord(state, item.id, { [field.id]: normalized });
       if (!editFrame) editFrame = requestAnimationFrame(flushEdits);
-    } catch (error) { console.warn(error.message); }
+    } catch (error) { console.warn(error.message); showToast(error.message, 'error'); }
     return true; // The provider owns the value; do not write a second copy to Worksheet.
   }
   onClear(row, col, rowCount, colCount) {
@@ -619,7 +629,9 @@ class TaskDataProvider {
 
 const provider = new TaskDataProvider();
 provider.rebuild();
-const dataRange = sheet.dataRanges.add('task-view', provider, new S.Range(0, 0, provider.rowCount, provider.colCount));
+// DataRange renders a view projection of workspace, which collaboration materializes from DataManager rows.
+let dataRange = { repaint() {}, range() {} };
+let dataRangeReady = false;
 
 function save() {
   if (!collaboration) return;
@@ -654,6 +666,8 @@ function commit(label, action) {
 }
 
 function render() {
+  if (!dataRangeReady) return;
+  layoutPending = false;
   hideRowMenu();
   provider.rebuild();
   const current = view();
@@ -663,25 +677,42 @@ function render() {
     sheet.setColumnCount(Math.max(provider.colCount, 1));
     dataRange.range(new S.Range(0, 0, provider.rowCount, provider.colCount));
     const frozenRows = current.type === 'gallery' ? 0 : 1;
-    const frozenCols = current.type === 'grid' || current.type === 'gantt' ? 2 : 0;
+    const frozenCols = current.type === 'grid' || current.type === 'gantt' ? (mobileLayout.matches ? 1 : 2) : 0;
     // Re-assigning the same frozen count makes SpreadJS scroll back to the top,
     // so only touch it when the target view needs a different value.
     if (sheet.frozenRowCount() !== frozenRows) sheet.frozenRowCount(frozenRows);
     if (sheet.frozenColumnCount() !== frozenCols) sheet.frozenColumnCount(frozenCols);
     if (current.type === 'grid') {
-      sheet.setColumnWidth(0, 44);
-      provider.fields.forEach((field, i) => sheet.setColumnWidth(i + 1, field.width));
+      sheet.setColumnWidth(0, mobileLayout.matches ? 36 : 44);
+      provider.fields.forEach((field, i) => {
+        // Keep saved field widths intact; only cap the mobile title projection.
+        const width = mobileLayout.matches && field.id === 'title'
+          ? Math.min(field.width, Math.max(140, Math.min(220, $('ss').clientWidth * .55)))
+          : field.width;
+        sheet.setColumnWidth(i + 1, width);
+      });
       sheet.setColumnWidth(provider.colCount - 1, 45);
-      for (let r = 0; r < sheet.getRowCount(); r++) sheet.setRowHeight(r, provider.rows[r]?.kind === 'spacer' ? 14 : provider.rows[r]?.kind === 'group' ? 46 : r === 0 ? 40 : 38);
+      for (let r = 0; r < sheet.getRowCount(); r++) sheet.setRowHeight(r, provider.rows[r]?.kind === 'spacer' ? 14 : provider.rows[r]?.kind === 'group' ? 46 : r === 0 ? 40 : mobileLayout.matches ? 44 : 38);
     } else if(current.type==='board') {
-      const width = Math.max(270, Math.min(340, Math.floor(($('ss').clientWidth - 18) / Math.max(1, provider.groups.length))));
-      for (let c = 0; c < provider.colCount; c++) sheet.setColumnWidth(c, width);
+      // Fit whole lanes into the actual canvas viewport, excluding scrollbars.
+      // Keep lanes readable, then share any spare pixels across each screenful.
+      // Include frozen panes: immediately after switching from a grid, SpreadJS
+      // can still report the previous split until the suspended paint resumes.
+      const availableWidth = Math.max(1, Math.floor(
+        [0, 1, 2].reduce((total, pane) => total + sheet.getViewportWidth(pane), 0)
+      ));
+      const visibleColumns = Math.max(1, Math.min(provider.colCount, Math.floor(availableWidth / 270)));
+      const width = Math.floor(availableWidth / visibleColumns);
+      const remainder = availableWidth % visibleColumns;
+      for (let c = 0; c < provider.colCount; c++) {
+        sheet.setColumnWidth(c, width + (c % visibleColumns < remainder ? 1 : 0));
+      }
       for (let r = 0; r < sheet.getRowCount(); r++) sheet.setRowHeight(r, r === 0 ? 60 : 163);
     } else if(current.type==='calendar') {
       for(let c=0;c<7;c++)sheet.setColumnWidth(c,Math.max(100,Math.floor(($('ss').clientWidth-20)/7)));
       sheet.setRowHeight(0,30);for(let r=1;r<7;r++)sheet.setRowHeight(r,Math.max(105,Math.floor(($('ss').clientHeight-50)/6)));
     } else if(current.type==='gantt') {
-      sheet.setColumnWidth(0,220);sheet.setColumnWidth(1,120);
+      sheet.setColumnWidth(0,mobileLayout.matches?Math.min(160,$('ss').clientWidth*.42):220);sheet.setColumnWidth(1,120);
       for(let c=2;c<provider.colCount;c++)sheet.setColumnWidth(c,44);
       for(let r=0;r<sheet.getRowCount();r++)sheet.setRowHeight(r,r===0?38:48);
     } else {
@@ -692,7 +723,9 @@ function render() {
     dataRange.repaint();
   } finally { spread.resumePaint(); }
   const viewButton=(v,role)=>{const button=document.createElement('button');button.dataset.view=v.id;button.className=role==='tab'?'view-tab':'side-view';button.setAttribute('role',role);button.setAttribute('aria-selected',String(v.id===state.activeView));button.classList.toggle('active',v.id===state.activeView);button.innerHTML=`<svg><use href="#i-${v.type==='board'?'board':v.type==='grid'?'table':v.type==='calendar'?'calendar':v.type==='gantt'?'gantt':'gallery'}"/></svg>`;button.append(document.createTextNode(v.name));button.onclick=()=>switchView(v.id);button.oncontextmenu=e=>{e.preventDefault();switchView(v.id);openManager('view');};return button;};
+  const tabsScroll = $('view-tabs').scrollLeft;
   $('view-tabs').replaceChildren(...state.views.map(v=>viewButton(v,'tab')));
+  $('view-tabs').scrollLeft = tabsScroll;
   $('table-list').replaceChildren(...workspace.tables.map(table => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -718,6 +751,7 @@ function render() {
   $('filter-button').classList.toggle('active', !!filterCount);
   $('sort-button').classList.toggle('active', sortRules(current).length>0);
   $('group-button').classList.toggle('active', groupFields(current).length>0);
+  $('mobile-more').querySelector('.mobile-filter-dot').hidden = !(filterCount || sortRules(current).length);
   $('group-label').textContent = groupFields(current).length ? `分组 · ${groupFields(current).map(id=>state.fields.find(f=>f.id===id)?.name).filter(Boolean).join(' / ')}` : '分组';
   $('search-input').value = current.query;
   const count = projectRecords(state, current).length;
@@ -757,6 +791,7 @@ function switchView(id) {
   sheet.setActiveCell(0, 0);
   sheet.showCell(0, 0, S.VerticalPosition.top, S.HorizontalPosition.left);
   render(); save();
+  $('view-tabs').querySelector('.active')?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 
 function switchTable(id) {
@@ -774,10 +809,12 @@ function switchTable(id) {
 function openTool(id, anchor) {
   sheet.endEdit();
   const dialog = $(id);
-  const rect = anchor.getBoundingClientRect();
-  dialog.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - 310))}px`;
-  dialog.style.top = `${rect.bottom + 8}px`;
   dialog.showModal();
+  if (!mobileLayout.matches) {
+    const rect = anchor.getBoundingClientRect();
+    dialog.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - dialog.offsetWidth - 12))}px`;
+    dialog.style.top = `${Math.max(12, Math.min(rect.bottom + 8, innerHeight - dialog.offsetHeight - 12))}px`;
+  }
 }
 
 function setOptions(select, choices, blankLabel) {
@@ -1055,6 +1092,31 @@ function restoreChanges(changes) {
 function undo() { if (!collaboration?.ready) return; sheet.endEdit(); if (pendingBefore) flushEdits(); restoreChanges(history.takeUndo()); }
 function redo() { if (!collaboration?.ready) return; sheet.endEdit(); if (pendingBefore) flushEdits(); restoreChanges(history.takeRedo()); }
 $('undo-button').onclick = undo; $('redo-button').onclick = redo;
+// Move the real controls between desktop slots and mobile dialogs. Event handlers,
+// disabled states and the current filter/group labels stay on the same elements.
+function syncResponsiveControls() {
+  $('mobile-tables-dialog').close();
+  $('mobile-tools-dialog').close();
+  if (mobileLayout.matches) {
+    $('mobile-sidebar-mount').append(document.querySelector('.sidebar'));
+    $('mobile-tools-mount').append($('toolbar-tools'));
+    $('mobile-history').append($('undo-button'), $('redo-button'));
+  } else {
+    $('sidebar-slot').after(document.querySelector('.sidebar'));
+    $('toolbar-tools-slot').after($('toolbar-tools'));
+    $('history-slot').after($('undo-button'), $('redo-button'));
+  }
+}
+$('mobile-tables').onclick = () => $('mobile-tables-dialog').showModal();
+$('mobile-more').onclick = () => { sheet.endEdit(); $('mobile-tools-dialog').showModal(); };
+$('mobile-tools-mount').addEventListener('click', event => {
+  if (event.target.closest('button')) $('mobile-tools-dialog').close();
+}, true);
+$('mobile-sidebar-mount').addEventListener('click', event => {
+  if (event.target.closest('button')) $('mobile-tables-dialog').close();
+}, true);
+mobileLayout.addEventListener('change', syncResponsiveControls);
+syncResponsiveControls();
 const collapseButton = $('collapse-header');
 const collapsibleBlocks = document.querySelectorAll('.site-header,.page-header,.view-caption');
 collapseButton.onclick = () => {
@@ -1176,7 +1238,7 @@ $('add-table').onclick=async()=>{const name=await askText({title:'新建数据�
 $('add-view').onclick=()=>{$('view-form').reset();setOptions($('view-form').elements.type,Object.entries(VIEW_TYPES).map(([id,name])=>({id,name})));$('view-dialog').showModal();};
 $('view-form').onsubmit=event=>{event.preventDefault();const form=event.currentTarget;const type=form.elements.type.value,name=form.elements.name.value.trim();if(!name)return;commit('新建视图',()=>{const item=makeView(state,type,name);state.views.push(item);state.activeView=item.id;});$('view-dialog').close();};
 document.querySelectorAll('[data-close]').forEach(button => button.onclick = () => button.closest('dialog').close());
-document.querySelectorAll('.tool-dialog, .center-dialog, .drawer').forEach(dialog => dialog.addEventListener('click', event => {
+document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('click', event => {
   const rect = dialog.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
 }));
@@ -1301,9 +1363,11 @@ new ResizeObserver(entries=>{
  // in sync immediately and defer the heavier layout rebuild until the size settles.
  cancelAnimationFrame(resizeFrame);resizeFrame=requestAnimationFrame(()=>spread.refresh());
  clearTimeout(resizeTimer);
- resizeTimer=setTimeout(()=>{if(!sheet.endEdit())return;if(pendingBefore)flushEdits();render();},180);
+ // A mobile keyboard also resizes the host. Do not commit/close the editor just
+ // because it opened; defer the projection rebuild until editing finishes.
+ layoutPending = true;
+ resizeTimer=setTimeout(()=>{if(sheet.isEditing())return;if(pendingBefore)flushEdits();else render();},180);
 }).observe($('spread-shell'));
-sheet.bind(S.Events.EditEnded, () => { if (pendingBefore && !editFrame) editFrame = requestAnimationFrame(flushEdits); });
 let lastActiveRow = -1;
 function syncActiveRow() {
   const row = sheet.getActiveRowIndex();
@@ -1322,15 +1386,12 @@ function syncActiveRow() {
     }
   }
 }
-sheet.bind(S.Events.SelectionChanged, syncActiveRow);
-sheet.bind(S.Events.EnterCell, syncActiveRow);
-
-render();
-const room = new URLSearchParams(location.search).get('room') || 'multi-view-v1';
+const room = new URLSearchParams(location.search).get('room') || 'multi-view-datamanager-v1';
 personalKey = `multi-view-personal:${room}`;
 let personal;
 try { personal = JSON.parse(localStorage.getItem(personalKey)); } catch (error) { console.warn('无法读取个人视图设置', error); }
 function receiveShared(own = false) {
+  if (!collaboration) return;
   // Keep live form callbacks attached to the same local objects after an ack.
   // Remote updates rebuild the projection and close forms before replacing it.
   const next = collaboration.materialize(workspace);
@@ -1346,7 +1407,7 @@ function receiveShared(own = false) {
   history.document = workspace;
   published = structuredClone(workspace);
   state = workspace.tables.find(t => t.id === workspace.activeTableId);
-  render(); save();
+  if (dataRangeReady) { render(); save(); }
 }
 function collaborationStatus(status, error) {
   const labels = { connecting: '正在连接协同服务', saving: '正在同步', ready: '已连接协同服务', offline: '连接中断，正在重连', error: '协同异常，请刷新重试' };
@@ -1356,13 +1417,35 @@ function collaborationStatus(status, error) {
   document.querySelector('main')?.toggleAttribute('inert', ['connecting', 'offline', 'error'].includes(status));
 }
 try {
-  collaboration = await connectWorkspace({ room, seed: workspace,
-    beforeRemote() { sheet.endEdit(); if (pendingBefore) flushEdits(); }, onRemote: receiveShared, onStatus: collaborationStatus });
+  collaboration = await connectWorkspace({ workbook: spread, room, seed: workspace,
+    beforeRemote() { if (dataRangeReady) { sheet.endEdit(); if (pendingBefore) flushEdits(); } }, onRemote: receiveShared, onStatus: collaborationStatus });
   workspace = collaboration.materialize(personal || workspace);
   history.document = workspace; published = structuredClone(workspace);
   state = workspace.tables.find(t => t.id === workspace.activeTableId);
+  spread.setActiveSheetTab(0);
+  sheet = spread.getSheet(0);
+  configureSheet();
+  dataRange = sheet.dataRanges.add('task-view', provider, new S.Range(0, 0, provider.rowCount, provider.colCount));
+  dataRangeReady = true;
+  sheet.bind(S.Events.EditEnded, () => {
+    if (pendingBefore && !editFrame) editFrame = requestAnimationFrame(flushEdits);
+    else if (layoutPending) requestAnimationFrame(() => { if (layoutPending && !sheet.isEditing()) render(); });
+  });
+  sheet.bind(S.Events.SelectionChanged, syncActiveRow);
+  sheet.bind(S.Events.EnterCell, syncActiveRow);
   render(); save();
-} catch (error) { collaborationStatus('error', error); console.error('协同初始化失败', error); }
+} catch (error) {
+  collaborationStatus('error', error);
+  console.error('协同初始化失败', error);
+  if (!dataRangeReady) {
+    spread.setActiveSheetTab(0);
+    sheet = spread.getSheet(0);
+    configureSheet();
+    dataRange = sheet.dataRanges.add('task-view', provider, new S.Range(0, 0, provider.rowCount, provider.colCount));
+    dataRangeReady = true;
+    render();
+  }
+}
 // Canvas text is painted with whatever font is ready at that moment; repaint once
 // Inter finishes loading so the first paint does not stay on the fallback font.
 if (document.fonts?.ready) document.fonts.ready.then(() => { provider.styleCache.clear(); dataRange.repaint(); });
