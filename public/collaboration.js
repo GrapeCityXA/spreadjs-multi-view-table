@@ -84,17 +84,26 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
   connection.on('reconnect', status);
   doc.on('error', reportUnexpectedError);
 
+  function activateDisplaySheet() {
+    // TableSheet tabs have their own index collection, separate from Worksheet.
+    workbook.setActiveSheet(workbook.getSheet(0).name());
+  }
+
+  function bindWriter(sheetName, view) {
+    const writer = workbook.getSheetTab(sheetName)
+      || workbook.addSheetTab(workbook.getSheetTabCount(), sheetName, GC.Spread.Sheets.SheetType.tableSheet);
+    writer.setDataView(view);
+    activateDisplaySheet();
+    writer.visible(false);
+    return writer;
+  }
+
   async function attachStore(tableName, viewName, sheetName) {
     const table = workbook.dataManager().tables[tableName];
     if (!table) return null;
     const view = table.views[viewName] || table.addView(viewName, dataColumns);
     await view.fetch(true);
-    let writer = workbook.getSheetTab(sheetName);
-    if (!writer) {
-      writer = workbook.addSheetTab(workbook.getSheetTabCount(), sheetName, GC.Spread.Sheets.SheetType.tableSheet);
-    }
-    writer.setDataView(view);
-    workbook.setActiveSheetTab(0);
+    const writer = bindWriter(sheetName, view);
     return { table, view, source: new GC.Spread.Sheets.Bindings.CellBindingSource(view), writer };
   }
 
@@ -120,9 +129,7 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     });
     const view = table.addView(viewName, dataColumns);
     await view.fetch();
-    const writer = workbook.addSheetTab(workbook.getSheetTabCount(), sheetName, GC.Spread.Sheets.SheetType.tableSheet);
-    writer.setDataView(view);
-    workbook.setActiveSheetTab(0);
+    const writer = bindWriter(sheetName, view);
     return { table, view, source: new GC.Spread.Sheets.Bindings.CellBindingSource(view), writer };
   }
 
@@ -239,7 +246,13 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
 
   async function loadSnapshot() {
     const version = doc.version;
-    workbook.collaboration.fromSnapshot(doc.data);
+    workbook.suspendPaint();
+    try {
+      workbook.collaboration.fromSnapshot(doc.data);
+      activateDisplaySheet();
+    } finally {
+      workbook.resumePaint();
+    }
     snapshotVersion = version;
     await attachDataManager();
     await readProperties();
@@ -309,7 +322,6 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
           recordTableName(businessTable.id), recordViewName, recordSheetName(businessTable.id), rows
         ));
       }
-      workbook.setActiveSheetTab(0);
       try {
         await doc.create(workbook.collaboration.toSnapshot(), type.uri, {});
       } catch (error) {

@@ -1248,10 +1248,42 @@ $('intro-dialog').addEventListener('close', () => { introVideo.pause(); if (intr
 introVideo.addEventListener('error', () => { $('intro-fallback').hidden = false; });
 $('manage-table').onclick=()=>openManager('table');$('manage-view').onclick=()=>openManager('view');
 let manageKind='view';
-function openManager(kind){manageKind=kind;$('manage-title').textContent=kind==='view'?`管理视图：${view().name}`:`管理数据表：${state.name}`;$('delete-item').hidden=kind==='view'?state.views.length<2:workspace.tables.length<2;$('manage-dialog').showModal();}
+function openManager(kind){manageKind=kind;$('manage-title').textContent=kind==='view'?`管理视图：${view().name}`:`管理数据表：${state.name}`;$('manage-dialog').showModal();}
 $('rename-item').onclick=async()=>{const item=manageKind==='view'?view():state;$('manage-dialog').close();const name=await askText({title:manageKind==='view'?'重命名视图':'重命名数据表',value:item.name});if(name)commit('重命名',()=>item.name=name);};
 $('duplicate-item').onclick=()=>{if(manageKind==='view')commit('复制视图',()=>{const copy=structuredClone(view());copy.id=uid('view');copy.name=`${view().name} 副本`;state.views.splice(state.views.indexOf(view())+1,0,copy);state.activeView=copy.id;});else commit('复制数据表',()=>{const copy=structuredClone(state);copy.id=uid('table');copy.name=state.name+' 副本';copy.records=copy.records.map(r=>({...r,id:uid('record')}));workspace.tables.push(copy);workspace.activeTableId=copy.id;state=copy;});$('manage-dialog').close();};
-$('delete-item').onclick=async()=>{const isView=manageKind==='view',id=isView?view().id:state.id,name=isView?view().name:state.name;$('manage-dialog').close();const ok=await askConfirm({title:isView?'删除视图':'删除数据表',message:isView?`删除视图“${name}”？`:`删除数据表“${name}”？该表及其记录会被移除。`,confirmText:'删除',danger:true});if(!ok)return;if(isView)commit('删除视图',()=>{state.views=state.views.filter(v=>v.id!==id);if(state.activeView===id)state.activeView=state.views[0].id;});else commit('删除数据表',()=>{workspace.tables=workspace.tables.filter(t=>t.id!==id);workspace.activeTableId=workspace.tables[0].id;state=workspace.tables[0];});};
+function getDeletableTable(tableId, viewId) {
+  const table = workspace.tables.find(item => item.id === tableId);
+  if (!table || (viewId && !table.views.some(item => item.id === viewId))) return null;
+  const items = viewId ? table.views : workspace.tables;
+  if (items.length > 1) return table;
+  showToast(viewId ? '不能删除最后一个视图' : '不能删除最后一张数据表', 'error');
+  return null;
+}
+$('delete-item').onclick = async () => {
+  const tableId = state.id;
+  const targetView = manageKind === 'view' ? view() : null;
+  const viewId = targetView?.id;
+  const name = targetView?.name ?? state.name;
+  $('manage-dialog').close();
+  if (!getDeletableTable(tableId, viewId)) return;
+
+  const title = viewId ? '删除视图' : '删除数据表';
+  const message = viewId ? `删除视图“${name}”？` : `删除数据表“${name}”？该表及其记录会被移除。`;
+  if (!await askConfirm({ title, message, confirmText: '删除', danger: true })) return;
+
+  commit(title, () => {
+    const table = getDeletableTable(tableId, viewId);
+    if (!table) return;
+    if (viewId) {
+      table.views = table.views.filter(item => item.id !== viewId);
+      if (table.activeView === viewId) table.activeView = table.views[0].id;
+    } else {
+      workspace.tables = workspace.tables.filter(item => item.id !== tableId);
+      state = workspace.tables[0];
+      workspace.activeTableId = state.id;
+    }
+  });
+};
 $('add-table').onclick=async()=>{const name=await askText({title:'新建数据表',label:'数据表名称',value:'新数据表'});if(!name)return;commit('新建数据表',()=>{const table=newTable(name);workspace.tables.push(table);workspace.activeTableId=table.id;state=table;});};
 $('add-view').onclick=()=>{$('view-form').reset();setOptions($('view-form').elements.type,Object.entries(VIEW_TYPES).map(([id,name])=>({id,name})));$('view-dialog').showModal();};
 $('view-form').onsubmit=event=>{event.preventDefault();const form=event.currentTarget;const type=form.elements.type.value,name=form.elements.name.value.trim();if(!name)return;commit('新建视图',()=>{const item=makeView(state,type,name);state.views.push(item);state.activeView=item.id;});$('view-dialog').close();};
@@ -1437,9 +1469,9 @@ function collaborationStatus(status, error) {
   document.querySelector('main')?.toggleAttribute('inert', ['connecting', 'offline', 'error'].includes(status));
 }
 function attachDisplaySheet() {
-  spread.setActiveSheetTab(0);
   sheet = spread.getSheet(0);
   configureSheet();
+  spread.setActiveSheet(sheet.name());
   lastActiveRow = -1;
   provider.rebuild();
   dataRange = sheet.dataRanges.add('task-view', provider, new S.Range(0, 0, provider.rowCount, provider.colCount));
