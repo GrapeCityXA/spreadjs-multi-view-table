@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.log
 data/
+docs/images/
 *.db
 *.db-*
 .env
