@@ -41,6 +41,10 @@ npm run preview
 4. 使用字段配置、筛选、分组、排序和视图设置管理业务结构。新增、复制和删除数据表也会进入协同工作区。
 5. 使用撤销和重做恢复本机最近的编辑。收到其他成员的远端修改后，本机撤销栈会清空。
 
+每个房间至少保留一张数据表，每张表至少保留一个视图。多人同时删除时，如果后一个提交会删空业务表或视图，页面会提示并回到服务器已保存的状态。
+
+打开记录详情时，其他表或其他记录的更改会同步到页面，当前草稿仍可继续编辑。如果当前记录被修改、删除，或所在表的字段发生变化，页面会关闭详情并提示重新打开。
+
 连接状态显示在页面左下角。等待“正在同步”变回“已连接协同服务”后，修改已收到服务端确认。
 
 窗口宽度不超过 1000px 时使用紧凑布局。视图标签可横向滑动，字段配置、筛选、分组、排序、视图设置及撤销／重做位于“更多操作”面板中。日期字段在窄屏下可输入或选择有效日期。
@@ -79,6 +83,8 @@ DataManager 采用本地 JSON 数据。`businessMetadata` 表保存成员、数�
 
 编辑时，页面先计算业务属性的变化。已有行通过 `CellBindingSource(view).setValue('payload', ...)` 写入更新，属性行的 `id` 保持稳定。新属性通过 TableSheet 写入。工作簿协同插件生成 DataManager changeset，客户端通过 `SharedDoc.submitOp()` 提交给服务端。SQLite 的 `operations` 记录这些增量操作，`snapshot_fragments` 保存恢复工作簿及其 DataManager 所需的快照。其他客户端收到 changeset 后更新自己的 DataManager 并重新生成视图。
 
+服务端在 OT 转换后检查表和视图的删除操作，只有通过检查的操作才写入 SQLite。打开早期版本留下的异常 room 时，系统为没有视图的表补建默认表格，并保留表中的记录和字段。房间已经没有业务表时会创建一张空表，原表和已删除的数据需要从备份恢复。
+
 因此，SQLite 文件中可直接看到的是 OT 文档元数据、操作和快照片段；业务值编码在 Workbook 快照或操作内容中，不会以 `tasks`、`customers`、`content` 这类独立 SQL 表保存。停止服务后备份整个 `data/` 目录；SQLite WAL 模式运行时也可能出现 `-wal` 和 `-shm` 文件。
 
 环境变量可调整服务配置：
@@ -108,7 +114,8 @@ node --env-file=.env server.js
 | `public/model.js` | 示例数据、字段校验、视图投影和业务规则。 |
 | `public/shared-model.js` | 业务属性差异、工作区恢复和撤销操作。 |
 | `public/collaboration.js` | 单 Workbook 的 DataManager 属性表、CellBindingSource、协同 OT 文档和远端刷新。 |
-| `server.js` | 协同服务启动、SQLite 表初始化和 `SqliteDb` 存储适配。 |
+| `public/workspace-recovery.js` | 早期 DataManager 房间缺少数据表或视图时的恢复。 |
+| `server.js` | 协同服务启动、SQLite 存储与表和视图的提交校验。 |
 | `scripts/build.js` | 构建页面与 SpreadJS 依赖到 `dist/`。 |
 
 已确认的 GitHub 仓库为 [GrapeCityXA/spreadjs-multi-view-table](https://github.com/GrapeCityXA/spreadjs-multi-view-table)。

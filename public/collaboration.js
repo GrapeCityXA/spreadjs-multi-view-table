@@ -4,7 +4,8 @@ import '@grapecity-software/spread-sheets-collaboration-addon';
 import { Client } from '@grapecity-software/js-collaboration-client';
 import * as OT from '@grapecity-software/js-collaboration-ot-client';
 import { type } from '@grapecity-software/spread-sheets-collaboration-client';
-import { replay, sharedProperties } from './shared-model.js';
+import { replay, sharedProperties, structureGuardMessage } from './shared-model.js';
+import { planWorkspaceRecovery } from './workspace-recovery.js';
 
 export { GC };
 
@@ -53,13 +54,15 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
   let failure = null;
   let initialized = false;
   let readyForRemoteOps = false;
+  let reconciling = false;
+  let snapshotVersion = 0;
   let queue = Promise.resolve();
-  const pending = new Set();
+  const pending = new Map();
   const acknowledgements = [];
   const bufferedRemoteOps = [];
 
   const status = () => onStatus(
-    failure ? 'error' : !initialized ? 'connecting' : !connection.connected ? 'offline' : pending.size ? 'saving' : 'ready',
+    failure ? 'error' : !initialized || reconciling ? 'connecting' : !connection.connected ? 'offline' : pending.size ? 'saving' : 'ready',
     failure
   );
   const fail = error => {
@@ -67,6 +70,8 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     console.error('协同失败', error);
     status();
   };
+  const isStructureRejection = error => error?.message?.includes(structureGuardMessage);
+  const reportUnexpectedError = error => { if (!isStructureRejection(error)) fail(error); };
   const enqueue = action => {
     queue = queue.then(() => {
       if (!failure) return action();
@@ -77,7 +82,7 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
   connection.on('connect', status);
   connection.on('disconnect', status);
   connection.on('reconnect', status);
-  doc.on('error', fail);
+  doc.on('error', reportUnexpectedError);
 
   async function attachStore(tableName, viewName, sheetName) {
     const table = workbook.dataManager().tables[tableName];
@@ -158,11 +163,16 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
   }
 
   function materialize(personal) {
-    const changes = [...properties].map(([key, payload]) => {
+    const saved = [...properties].flatMap(([key, payload]) => {
       const property = decodeProperty(payload);
-      return { key, after: property.value, removeAfter: property.deleted };
+      return property.deleted ? [] : [{ key, after: property.value }];
     });
-    return replay([{ id: 'business-data', clock: 0, changes: JSON.stringify(changes) }], personal);
+    // The DataManager reflects submitted operations. Keep newer queued edits in
+    // the browser projection until their own confirmation arrives.
+    const transactions = [saved, ...pending.values()].map((changes, clock) => ({
+      id: String(clock), clock, changes: JSON.stringify(changes)
+    }));
+    return replay(transactions, personal);
   }
 
   function storeForProperty(key) {
@@ -227,24 +237,56 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     }
   }
 
-  async function applyRemoteOperation(changeSet, notify = true) {
+  async function loadSnapshot() {
+    const version = doc.version;
+    workbook.collaboration.fromSnapshot(doc.data);
+    snapshotVersion = version;
+    await attachDataManager();
+    await readProperties();
+  }
+
+  async function writeChanges(changes) {
+    await applyPropertyChanges(changes);
+    try {
+      await Promise.all(acknowledgements.splice(0));
+    } catch (error) {
+      if (!isStructureRejection(error)) throw error;
+      beforeRemote();
+      reconciling = true;
+      status();
+      try {
+        await doc.hardRollback();
+        await loadSnapshot();
+      } finally {
+        reconciling = false;
+      }
+      return false;
+    }
+    await readProperties();
+    return true;
+  }
+
+  async function applyRemoteOperation({ changeSet, version }, notify = true) {
+    if (version <= snapshotVersion) return;
     beforeRemote();
     workbook.collaboration.applyChangeSet(changeSet);
     await attachDataManager();
     await readProperties();
-    if (notify) onRemote(false);
+    if (notify) onRemote({ own: false });
     status();
   }
 
   doc.on('op', (changeSet, origin) => {
     if (origin === connection.id) return;
+    const event = { changeSet, version: doc.version };
     if (!readyForRemoteOps) {
-      bufferedRemoteOps.push(changeSet);
+      bufferedRemoteOps.push(event);
       return;
     }
-    enqueue(() => applyRemoteOperation(changeSet));
+    enqueue(() => applyRemoteOperation(event));
   });
 
+  let recoveryMessage;
   try {
     onStatus('connecting');
     workbook.collaboration.registerCollaborationType(type);
@@ -284,20 +326,25 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     }
 
     await doc.subscribe();
-    workbook.collaboration.fromSnapshot(doc.data);
-    await attachDataManager();
-    await readProperties();
-    readyForRemoteOps = true;
-    for (const changeSet of bufferedRemoteOps.splice(0)) enqueue(() => applyRemoteOperation(changeSet, false));
-    await queue;
-
+    await loadSnapshot();
     workbook.collaboration.onChangeSet(changeSet => {
+      if (reconciling) return;
       const dataOps = changeSet.ops.filter(operation => operation.module === 'dataManager');
       if (!dataOps.length) return;
       const acknowledgement = doc.submitOp({ ...changeSet, ops: dataOps }, { source: connection.id });
       acknowledgements.push(acknowledgement);
-      acknowledgement.catch(fail);
+      acknowledgement.catch(reportUnexpectedError);
     });
+
+    const repair = planWorkspaceRecovery(materialize(seed));
+    if (repair) {
+      await writeChanges(repair.changes);
+      if (planWorkspaceRecovery(materialize(seed))) throw new Error('旧房间结构恢复失败，请检查协同数据库。');
+      recoveryMessage = repair.message;
+    }
+    readyForRemoteOps = true;
+    for (const event of bufferedRemoteOps.splice(0)) enqueue(() => applyRemoteOperation(event, false));
+    await queue;
 
     initialized = true;
     status();
@@ -311,21 +358,20 @@ export async function connectWorkspace({ workbook, room, seed, beforeRemote, onR
     doc,
     connection,
     get failed() { return failure; },
-    get ready() { return initialized && connection.connected && !failure; },
+    get ready() { return initialized && connection.connected && !reconciling && !failure; },
     get queue() { return queue; },
+    recoveryMessage,
     materialize,
     submit(changes) {
       if (!changes.length) return queue;
       if (!connection.connected || failure) throw new Error('协同连接不可用，恢复连接后再编辑。');
-      const id = crypto.randomUUID();
-      pending.add(id);
+      const id = Symbol();
+      pending.set(id, changes);
       status();
       return enqueue(async () => {
-        await applyPropertyChanges(changes);
-        await Promise.all(acknowledgements.splice(0));
-        await readProperties();
+        const accepted = await writeChanges(changes);
         pending.delete(id);
-        onRemote(true);
+        onRemote({ own: true, rejected: !accepted });
         status();
       });
     },

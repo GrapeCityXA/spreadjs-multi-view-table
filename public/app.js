@@ -1,6 +1,6 @@
 import { createWorkspace, fieldValue, valueOf, normalizeValue, updateRecord, projectRecords, gridRows, leafGroups, groupFields, sortRules, makeView, saveField, deleteField, newTable, defaultsFor, TYPES, VIEW_TYPES, editable, dateKey, relativeDate, addDays, uid } from './model.js';
 import { GC, connectWorkspace } from './collaboration.js';
-import { SharedHistory, difference, applyChanges } from './shared-model.js';
+import { SharedHistory, difference, applyChanges, structureGuardMessage } from './shared-model.js';
 
 const runtimeConfig = await fetch('/runtime-config').then(response => {
   if (!response.ok) throw new Error('无法读取运行配置');
@@ -19,6 +19,7 @@ let collaboration;
 let published = structuredClone(workspace);
 let personalKey;
 let editingId = null;
+let editingTableId = null;
 let editingFieldId = null;
 let pendingBefore = null;
 let editFrame = 0;
@@ -968,8 +969,10 @@ function startInlineRecord(values = {}) {
 function openRecord(id, defaults = {}) {
   sheet.endEdit();
   if (pendingBefore) flushEdits();
-  editingId = id;
   const record = id ? findRecord(id) : Object.assign(defaultsFor(state,workspace.currentUser), { title: '' }, defaults);
+  if (!record) return;
+  editingId = id;
+  editingTableId = state.id;
   $('record-dialog-title').textContent = id ? '任务详情' : '添加任务';
   $('record-error').textContent = ''; $('delete-record').hidden = !id;
   const formFields = $('record-fields'); formFields.replaceChildren();
@@ -986,6 +989,19 @@ function openRecord(id, defaults = {}) {
     label.append(input); formFields.append(label);
   }
   $('record-dialog').showModal();
+}
+
+function closeDialogsAfterSharedUpdate(next, changes) {
+  const dialogs = [...document.querySelectorAll('dialog[open]')].filter(dialog => {
+    if (dialog.id !== 'record-dialog' || next.activeTableId !== editingTableId) return true;
+    return changes.some(({ key }) => {
+      const [kind, tableId, itemId, property] = JSON.parse(key);
+      return tableId === editingTableId && (kind === 'field' ||
+        (kind === 'record' && itemId === editingId && property !== '_order'));
+    });
+  });
+  for (const dialog of dialogs) dialog.close();
+  if (dialogs.length) showToast('收到协同更新，请重新打开表单后编辑；未保存的表单内容未提交', 'error');
 }
 
 function showRecordList(title,records,defaults={}){
@@ -1066,10 +1082,12 @@ $('new-field-form').onsubmit=event=>{
 };
 $('record-form').onsubmit = event => {
   event.preventDefault(); const form = event.currentTarget;
-  const patch = Object.fromEntries(state.fields.filter(editable).map(f => {const input=form.elements.namedItem(f.id);return[f.id,input.multiple?[...input.selectedOptions].map(o=>o.value):input.value];}));
   try {
+    const current = editingId ? findRecord(editingId) : null;
+    if (state.id !== editingTableId || (editingId && !current)) throw new Error('记录已变化，请重新打开表单');
+    const patch = Object.fromEntries(state.fields.filter(editable).map(f => {const input=form.elements.namedItem(f.id);return[f.id,input.multiple?[...input.selectedOptions].map(o=>o.value):input.value];}));
     // Let changing status set/clear completion date unless the user supplied a new one.
-    if (editingId && patch.completed === findRecord(editingId).completed && patch.status !== findRecord(editingId).status) delete patch.completed;
+    if (current && patch.completed === current.completed && patch.status !== current.status) delete patch.completed;
     if (!editingId && patch.status === '已完成' && !patch.completed && state.fields.some(f=>f.id==='completed'&&f.type==='date')) patch.completed = dateKey();
     const draft = { ...state, records: structuredClone(state.records) };
     const id = editingId || crypto.randomUUID();
@@ -1390,24 +1408,26 @@ const room = new URLSearchParams(location.search).get('room') || 'multi-view-dat
 personalKey = `multi-view-personal:${room}`;
 let personal;
 try { personal = JSON.parse(localStorage.getItem(personalKey)); } catch (error) { console.warn('无法读取个人视图设置', error); }
-function receiveShared(own = false) {
+function receiveShared({ own, rejected = false }) {
   if (!collaboration) return;
-  // Keep live form callbacks attached to the same local objects after an ack.
-  // Remote updates rebuild the projection and close forms before replacing it.
+  if (pendingBefore) flushEdits();
   const next = collaboration.materialize(workspace);
-  if (own && !difference(workspace, next).length) return;
-  if (!own || difference(workspace, next).length) {
+  const changes = difference(workspace, next);
+  // An acknowledgement can arrive while there are more edits in the queue.
+  // Keep the current projection and undo stack if those edits are still visible.
+  if (own && !rejected && !changes.length) return;
+  if (!own || rejected) {
     history.clear();
     closeCellPicker(false);
-    const dialogs = [...document.querySelectorAll('dialog[open]')];
-    for (const dialog of dialogs) dialog.close();
-    if (dialogs.length) showToast('收到协同更新，请重新打开表单后编辑；未保存的表单内容未提交', 'error');
+    closeDialogsAfterSharedUpdate(next, changes);
   }
   workspace = next;
   history.document = workspace;
   published = structuredClone(workspace);
   state = workspace.tables.find(t => t.id === workspace.activeTableId);
+  if (rejected) attachDisplaySheet();
   if (dataRangeReady) { render(); save(); }
+  if (rejected) showToast(structureGuardMessage, 'error');
 }
 function collaborationStatus(status, error) {
   const labels = { connecting: '正在连接协同服务', saving: '正在同步', ready: '已连接协同服务', offline: '连接中断，正在重连', error: '协同异常，请刷新重试' };
@@ -1416,15 +1436,12 @@ function collaborationStatus(status, error) {
   document.querySelector('.storage-dot').style.background = status === 'ready' ? '#46b481' : status === 'error' ? '#d76868' : '#d59a55';
   document.querySelector('main')?.toggleAttribute('inert', ['connecting', 'offline', 'error'].includes(status));
 }
-try {
-  collaboration = await connectWorkspace({ workbook: spread, room, seed: workspace,
-    beforeRemote() { if (dataRangeReady) { sheet.endEdit(); if (pendingBefore) flushEdits(); } }, onRemote: receiveShared, onStatus: collaborationStatus });
-  workspace = collaboration.materialize(personal || workspace);
-  history.document = workspace; published = structuredClone(workspace);
-  state = workspace.tables.find(t => t.id === workspace.activeTableId);
+function attachDisplaySheet() {
   spread.setActiveSheetTab(0);
   sheet = spread.getSheet(0);
   configureSheet();
+  lastActiveRow = -1;
+  provider.rebuild();
   dataRange = sheet.dataRanges.add('task-view', provider, new S.Range(0, 0, provider.rowCount, provider.colCount));
   dataRangeReady = true;
   sheet.bind(S.Events.EditEnded, () => {
@@ -1433,16 +1450,21 @@ try {
   });
   sheet.bind(S.Events.SelectionChanged, syncActiveRow);
   sheet.bind(S.Events.EnterCell, syncActiveRow);
+}
+try {
+  collaboration = await connectWorkspace({ workbook: spread, room, seed: workspace,
+    beforeRemote() { if (dataRangeReady) { sheet.endEdit(); if (pendingBefore) flushEdits(); } }, onRemote: receiveShared, onStatus: collaborationStatus });
+  workspace = collaboration.materialize(personal || workspace);
+  history.document = workspace; published = structuredClone(workspace);
+  state = workspace.tables.find(t => t.id === workspace.activeTableId);
+  attachDisplaySheet();
   render(); save();
+  if (collaboration.recoveryMessage) showToast(collaboration.recoveryMessage, 'error');
 } catch (error) {
   collaborationStatus('error', error);
   console.error('协同初始化失败', error);
   if (!dataRangeReady) {
-    spread.setActiveSheetTab(0);
-    sheet = spread.getSheet(0);
-    configureSheet();
-    dataRange = sheet.dataRanges.add('task-view', provider, new S.Range(0, 0, provider.rowCount, provider.colCount));
-    dataRangeReady = true;
+    attachDisplaySheet();
     render();
   }
 }
@@ -1450,5 +1472,5 @@ try {
 // Inter finishes loading so the first paint does not stay on the fallback font.
 if (document.fonts?.ready) document.fonts.ready.then(() => { provider.styleCache.clear(); dataRange.repaint(); });
 // Console inspection entry: no extra diagnostic panels in the business UI.
-window.demo = { spread, sheet, dataRange, provider, get state() { return state; }, get workspace(){return workspace;}, get collaboration(){return collaboration;}, switchView, switchTable, openRecord, commit, undo, redo };
+window.demo = { spread, get sheet() { return sheet; }, get dataRange() { return dataRange; }, provider, get state() { return state; }, get workspace(){return workspace;}, get collaboration(){return collaboration;}, switchView, switchTable, openRecord, commit, undo, redo };
 console.log('DataRange 多维表格已就绪', { version: S.productVersion, views: state.views.map(v => v.name), records: state.records.length });

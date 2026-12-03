@@ -4,6 +4,8 @@ const localViewKeys = new Set(['query', 'collapsed', 'timelineStart', 'month']);
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const compareIds = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
+export const structureGuardMessage = '至少保留一个数据表和每张数据表的一个视图。';
+
 export function sharedProperties(workspace) {
   const result = new Map();
   const add = (path, object, omitted = new Set()) => {

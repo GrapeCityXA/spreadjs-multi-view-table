@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createStaticServer } from './scripts/static-server.js';
 import { distRoot } from './scripts/paths.js';
+import { structureGuardMessage } from './public/shared-model.js';
 import { Server } from '@grapecity-software/js-collaboration';
 import * as OT from '@grapecity-software/js-collaboration-ot';
 import { type } from '@grapecity-software/spread-sheets-collaboration';
@@ -31,11 +32,74 @@ await new Promise((resolve, reject) => db.exec(`
   CREATE TABLE IF NOT EXISTS snapshot_fragments (doc_id TEXT NOT NULL, fragment_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(doc_id, fragment_id));
 `, error => error ? reject(error) : resolve()));
 OT.TypesManager.register(type);
+const documents = new OT.DocumentServices({ db: new SqliteDb(db) });
+
+function workspaceIssues(rows) {
+  const rowIds = new Set();
+  const issues = new Set();
+  const tables = new Set();
+  const tablesWithViews = new Set();
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || typeof row.payload !== 'string') continue;
+    const { id, payload } = row;
+    if (rowIds.has(id)) issues.add(`duplicate:${id}`);
+    rowIds.add(id);
+    const [kind, tableId, itemId, property] = JSON.parse(id);
+    const isTable = kind === 'table' && itemId === 'id';
+    const isView = kind === 'view' && property === 'id';
+    if ((!isTable && !isView) || JSON.parse(payload)?.deleted) continue;
+    if (isTable) tables.add(tableId);
+    else tablesWithViews.add(tableId);
+  }
+  if (!tables.size) issues.add('no-tables');
+  for (const id of tables) {
+    if (!tablesWithViews.has(id)) issues.add(`no-views:${id}`);
+  }
+  return issues;
+}
+
+function updatedWorkspaceRows(changes) {
+  const fragments = changes.setSnapshotFragments ?? { ...changes.createFragments, ...changes.updateFragments };
+  for (const [id, fragment] of Object.entries(fragments)) {
+    if (id.startsWith('dataManagerData_') && fragment.data?.some(row => row.id === '["members"]')) {
+      return fragment.data;
+    }
+  }
+  return null;
+}
+
+documents.use('commit', async ({ request }, next) => {
+  // At this stage the changes were transformed and applied against the current
+  // document version. A conflicting commit reruns this check on its retry.
+  const changes = request.snapshot?.fragmentsChanges;
+  const rows = changes && updatedWorkspaceRows(changes);
+  if (!rows) return next();
+  const issues = workspaceIssues(rows);
+  if (!issues.size) return next();
+
+  // Let an existing damaged room make partial repairs without accepting a new
+  // invalid state. Ordinary edits and operation retries need no extra read.
+  if (!request.op.create) {
+    const previous = await documents.fetch(request.id);
+    if (previous.v === request.snapshot.fromVersion) {
+      const metadata = Object.values(previous.data?.dataManager?.tables ?? {})
+        .find(table => table.name === 'businessMetadata');
+      if (Array.isArray(metadata?.dataSourceOption?.data)) {
+        const previousIssues = workspaceIssues(metadata.dataSourceOption.data);
+        if (issues.size < previousIssues.size && [...issues].every(issue => previousIssues.has(issue))) return next();
+      }
+    } else if (previous.v > request.snapshot.fromVersion) {
+      return next(); // The SQLite version check will retry from the new state.
+    }
+  }
+  return next(new Error(structureGuardMessage));
+});
+
 const server = createStaticServer({ root: distRoot, runtimeConfig: { licenseKey: process.env.SPREADJS_LICENSE || '' } });
 const collaborationServer = new Server({ httpServer: server });
 if (process.env.SPREADJS_LICENSE) collaborationServer.licenseKey = process.env.SPREADJS_LICENSE;
 if (process.env.SPREADJS_SERVER_LICENSE) collaborationServer.serverLicenseKey = process.env.SPREADJS_SERVER_LICENSE;
-collaborationServer.useFeature(OT.documentFeature(new OT.DocumentServices({ db: new SqliteDb(db) })));
+collaborationServer.useFeature(OT.documentFeature(documents));
 server.on('error', error => {
   console.error(error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用，请设置 PORT 后重试。` : error.message);
   process.exitCode = 1;
