@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "@grapecity-software/spread-sheets": "19.2.3",
-    "@grapecity-software/spread-sheets-tablesheet": "19.2.3",
     "@grapecity-software/spread-sheets-collaboration-addon": "19.2.3",
     "@grapecity-software/spread-sheets-collaboration-client": "19.2.3",
     "@grapecity-software/spread-sheets-collaboration": "19.2.3",

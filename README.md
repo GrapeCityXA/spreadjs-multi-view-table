@@ -6,7 +6,7 @@
 
 - Node.js 22 或更高版本，推荐 24 LTS。
 - Chrome 或 Edge 的近期版本。
-- SpreadJS、TableSheet 和协同组件使用 19.2.3；SQLite 驱动使用 `sqlite3 6.0.1`。
+- SpreadJS 和协同组件使用 19.2.3；SQLite 驱动使用 `sqlite3 6.0.1`。
 - 页面依赖由 npm 安装并打包。浏览器需能访问项目运行所需的字体 CDN，字体不可用时会回退到系统字体。
 
 ## 启动
@@ -62,11 +62,11 @@ npm run preview
 
 ## Workbook 与 DataManager
 
-页面只有一个协同 Workbook。可见 Worksheet 通过 DataRange Provider 绘制五种业务视图；同一 Workbook 的 DataManager 保存业务数据。用于 DataManager 行操作的 TableSheet 位于这个 Workbook 中，页面隐藏工作表标签，因此用户看到的是多视图页面。
+页面使用一个 Workbook。普通 Worksheet 上的 DataRange Provider 用同一份 DataManager 数据绘制五种业务视图。记录增删后，应用调用 `dataRange.range(new Range(...))` 按当前显示行数调整区域。
 
-DataManager 采用本地 JSON 数据。`businessMetadata` 表保存成员、数据表、字段和视图属性；每张逻辑业务表对应一个 `businessRecords_<tableId>` 表保存记录属性。每个属性单独占一行，列结构为 `id` 和 `payload`。`id` 是稳定业务属性路径，例如 `['record', 'tableId', 'recordId', 'title']` 的 JSON 字符串；`payload` 是包含属性值或删除标记的 JSON。多选数组、筛选配置等对象作为一个属性整体写入。
+DataManager 通过建表时的 `data` 选项加载本地 JSON，数据源对应 `table.options.data`。`businessMetadata` 表保存成员、数据表、字段和视图属性；每张逻辑业务表对应一个 `businessRecords_<tableId>` 表保存记录属性。每个属性单独占一行，列结构为 `id` 和 `payload`。`id` 是稳定业务属性路径，例如 `['record', 'tableId', 'recordId', 'title']` 的 JSON 字符串；`payload` 是包含属性值或删除标记的 JSON。多选数组、筛选配置等对象作为一个属性整体写入。
 
-同一记录的不同字段落在不同 DataManager 行，减少并发编辑不同字段时对同一行造成的冲突。每个数据源使用 `CellBindingSource(view)`，通过 `activeRecordIndex()` 定位属性行、`getValue()` 读取 `id` 和 `payload`、`setValue()` 更新已有行的 `payload`。新增属性行使用 TableSheet 的 `addRow()`，有待保存的新增行时调用 `saveRow()`。删除的属性保留删除标记，避免并发编辑让已删除的记录重新出现。删除大量记录或数据表会使删除标记和协同快照逐步增长。
+同一记录的不同字段落在不同 DataManager 行，减少并发编辑不同字段时对同一行造成的冲突。每个数据源使用 `CellBindingSource(view)`，通过 `activeRecordIndex()` 定位属性行、`getValue()` 读取 `id` 和 `payload`、`setValue()` 更新已有行的 `payload`。新增属性行使用本地 View 的 `insertItem()` 和 `saveItem()`。这两个行方法基于 19.2.3 运行时，升级 SpreadJS 时需重新验证。删除的属性保留删除标记，避免并发编辑让已删除的记录重新出现。删除大量记录或数据表会使删除标记和协同快照逐步增长。
 
 本地 DataManager JSON 数据可通过 SpreadJS 协同同步。远程 URL、函数处理器及 CSV/XML 数据源的数据集更新不在此同步模式内。右上角的在线头像通过 Presence 订阅同一房间其他用户的状态。
 
@@ -82,7 +82,7 @@ DataManager 采用本地 JSON 数据。`businessMetadata` 表保存成员、数�
 
 客户端打开页面后，协同服务从 SQLite 读取 room 对应的文档快照和快照之后的操作。客户端通过 `Workbook.collaboration.fromSnapshot()` 恢复 DataManager，再通过 `CellBindingSource(view).getValue()` 读取属性行。DataRange Provider 使用这些数据构造当前业务视图。
 
-编辑时，页面先计算业务属性的变化。已有行通过 `CellBindingSource(view).setValue('payload', ...)` 写入更新，属性行的 `id` 保持稳定。新属性通过 TableSheet 写入。工作簿协同插件生成 DataManager changeset，客户端通过 `SharedDoc.submitOp()` 提交给服务端。SQLite 的 `operations` 记录这些增量操作，`snapshot_fragments` 保存恢复工作簿及其 DataManager 所需的快照。其他客户端收到 changeset 后更新自己的 DataManager 并重新生成视图。
+编辑时，页面先计算业务属性的变化。已有行通过 `CellBindingSource(view).setValue('payload', ...)` 写入更新，属性行的 `id` 保持稳定。新属性通过 DataManager 本地 View 写入。工作簿协同插件生成 DataManager changeset，客户端通过 `SharedDoc.submitOp()` 提交给服务端。SQLite 的 `operations` 记录这些增量操作，`snapshot_fragments` 保存恢复工作簿及其 DataManager 所需的快照。其他客户端收到 changeset 后更新自己的 DataManager 并重新生成视图。
 
 服务端在 OT 转换后检查表和视图的删除操作，只有通过检查的操作才写入 SQLite。打开早期版本留下的异常 room 时，系统为没有视图的表补建默认表格，并保留表中的记录和字段。房间已经没有业务表时会创建一张空表，原表和已删除的数据需要从备份恢复。
 

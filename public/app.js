@@ -707,7 +707,10 @@ function render() {
   try {
     sheet.setRowCount(Math.max(provider.rowCount,current.type==='grid'?40:1));
     sheet.setColumnCount(Math.max(provider.colCount, 1));
-    dataRange.range(new S.Range(0, 0, provider.rowCount, provider.colCount));
+    const range = dataRange.range();
+    if (range.rowCount !== provider.rowCount || range.colCount !== provider.colCount) {
+      dataRange.range(new S.Range(0, 0, provider.rowCount, provider.colCount));
+    }
     const frozenRows = current.type === 'gallery' ? 0 : 1;
     const frozenCols = current.type === 'grid' || current.type === 'gantt' ? (mobileLayout.matches ? 1 : 2) : 0;
     // Re-assigning the same frozen count makes SpreadJS scroll back to the top,

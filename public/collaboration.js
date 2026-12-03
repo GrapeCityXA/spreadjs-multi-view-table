@@ -1,5 +1,4 @@
 import * as GC from '@grapecity-software/spread-sheets';
-import '@grapecity-software/spread-sheets-tablesheet';
 import '@grapecity-software/spread-sheets-collaboration-addon';
 import { Client } from '@grapecity-software/js-collaboration-client';
 import { Presence } from '@grapecity-software/js-collaboration-presence-client';
@@ -13,7 +12,6 @@ export { GC };
 
 const metadataTableName = 'businessMetadata';
 const metadataViewName = 'businessMetadataView';
-const metadataSheetName = '__business_metadata__';
 const recordTablePrefix = 'businessRecords_';
 const recordViewName = 'businessRecordPropertiesView';
 const dataColumns = ['id', 'payload'];
@@ -22,11 +20,6 @@ OT.TypesManager.register(type);
 
 function recordTableName(tableId) {
   return recordTablePrefix + tableId;
-}
-
-function recordSheetName(tableId) {
-  const safeId = String(tableId).replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
-  return `__data_${safeId}`;
 }
 
 function encodeProperty(value, deleted = false) {
@@ -121,31 +114,16 @@ export async function connectWorkspace({ workbook, room, seed, userId, beforeRem
   connection.on('disconnect', () => { stopPresence(); status(); });
   doc.on('error', reportUnexpectedError);
 
-  function activateDisplaySheet() {
-    // TableSheet tabs have their own index collection, separate from Worksheet.
-    workbook.setActiveSheet(workbook.getSheet(0).name());
-  }
-
-  function bindWriter(sheetName, view) {
-    const writer = workbook.getSheetTab(sheetName)
-      || workbook.addSheetTab(workbook.getSheetTabCount(), sheetName, GC.Spread.Sheets.SheetType.tableSheet);
-    writer.setDataView(view);
-    activateDisplaySheet();
-    writer.visible(false);
-    return writer;
-  }
-
-  async function attachStore(tableName, viewName, sheetName) {
+  async function attachStore(tableName, viewName) {
     const table = workbook.dataManager().tables[tableName];
     if (!table) return null;
     const view = table.views[viewName] || table.addView(viewName, dataColumns);
     await view.fetch(true);
-    const writer = bindWriter(sheetName, view);
-    return { table, view, source: new GC.Spread.Sheets.Bindings.CellBindingSource(view), writer };
+    return { view, source: new GC.Spread.Sheets.Bindings.CellBindingSource(view) };
   }
 
   async function attachDataManager() {
-    metadataStore = await attachStore(metadataTableName, metadataViewName, metadataSheetName);
+    metadataStore = await attachStore(metadataTableName, metadataViewName);
     if (!metadataStore) throw new Error('协同文档与当前 DataManager 数据格式不匹配，请使用新的 room。');
 
     recordStores.clear();
@@ -154,30 +132,29 @@ export async function connectWorkspace({ workbook, room, seed, userId, beforeRem
       .sort();
     for (const tableName of tableNames) {
       const tableId = tableName.slice(recordTablePrefix.length);
-      const store = await attachStore(tableName, recordViewName, recordSheetName(tableId));
+      const store = await attachStore(tableName, recordViewName);
       if (store) recordStores.set(tableId, store);
     }
   }
 
-  async function createStore(tableName, viewName, sheetName, rows) {
+  async function createStore(tableName, viewName, rows) {
     const table = workbook.dataManager().addTable(tableName, {
       data: rows,
       schema: { columns: { id: { dataType: 'string', isPrimaryKey: true }, payload: { dataType: 'string' } } }
     });
     const view = table.addView(viewName, dataColumns);
     await view.fetch();
-    const writer = bindWriter(sheetName, view);
-    return { table, view, source: new GC.Spread.Sheets.Bindings.CellBindingSource(view), writer };
+    return { view, source: new GC.Spread.Sheets.Bindings.CellBindingSource(view) };
   }
 
   async function ensureRecordStore(tableId) {
     if (recordStores.has(tableId)) return recordStores.get(tableId);
-    const store = await attachStore(recordTableName(tableId), recordViewName, recordSheetName(tableId));
+    const store = await attachStore(recordTableName(tableId), recordViewName);
     if (store) {
       recordStores.set(tableId, store);
       return store;
     }
-    const created = await createStore(recordTableName(tableId), recordViewName, recordSheetName(tableId), []);
+    const created = await createStore(recordTableName(tableId), recordViewName, []);
     recordStores.set(tableId, created);
     return created;
   }
@@ -256,9 +233,9 @@ export async function connectWorkspace({ workbook, room, seed, userId, beforeRem
           const payload = encodeProperty(change.after, change.removeAfter);
           const index = indexes.get(change.key);
           if (index === undefined) {
-            await store.writer.addRow({ id: change.key, payload });
-            const inserted = store.writer.getChanges().find(item => item.type === 'insert' && item.dataItem?.id === change.key);
-            if (inserted) await store.writer.saveRow(inserted.index);
+            const position = store.view.length();
+            // These row methods are available on the local View at runtime in 19.2.3.
+            store.view.insertItem(position, { id: change.key, payload }, () => store.view.saveItem(position));
             let savedIndex = findRowIndex(store, change.key);
             if (savedIndex < 0) {
               await store.view.fetch(true);
@@ -286,7 +263,7 @@ export async function connectWorkspace({ workbook, room, seed, userId, beforeRem
     workbook.suspendPaint();
     try {
       workbook.collaboration.fromSnapshot(doc.data);
-      activateDisplaySheet();
+      workbook.setActiveSheet(workbook.getSheet(0).name());
     } finally {
       workbook.resumePaint();
     }
@@ -353,11 +330,11 @@ export async function connectWorkspace({ workbook, room, seed, userId, beforeRem
         recordsByTable.get(tableId).push(property);
       }
 
-      metadataStore = await createStore(metadataTableName, metadataViewName, metadataSheetName, rowsForProperties(metadata));
+      metadataStore = await createStore(metadataTableName, metadataViewName, rowsForProperties(metadata));
       for (const businessTable of seed.tables) {
         const rows = rowsForProperties(recordsByTable.get(businessTable.id) || []);
         recordStores.set(businessTable.id, await createStore(
-          recordTableName(businessTable.id), recordViewName, recordSheetName(businessTable.id), rows
+          recordTableName(businessTable.id), recordViewName, rows
         ));
       }
       try {
